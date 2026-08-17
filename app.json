@@ -20,6 +20,16 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Permitir que o SmartLocker use o Face ID para autorizar a abertura do cofre."
+        }
+      ],
+      "expo-web-browser"
+    ]
   }
 }
