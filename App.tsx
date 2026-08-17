@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   SafeAreaView,
   ScrollView,
   StatusBar,
@@ -12,8 +14,20 @@ import {
   View,
 } from "react-native";
 
+import { makeRedirectUri } from "expo-auth-session";
+import * as QueryParams from "expo-auth-session/build/QueryParams";
+import * as Linking from "expo-linking";
 import * as LocalAuthentication from "expo-local-authentication";
 import * as SecureStore from "expo-secure-store";
+import * as WebBrowser from "expo-web-browser";
+import type { Session } from "@supabase/supabase-js";
+
+import {
+  supabase,
+  supabaseConfigured,
+} from "./src/lib/supabase";
+
+WebBrowser.maybeCompleteAuthSession();
 
 type Evento = {
   id: number;
@@ -33,15 +47,15 @@ type Usuario = {
   email: string;
 };
 
+type UsuarioAutorizado = {
+  email: string;
+  name: string | null;
+  active: boolean;
+};
+
 const TEMPO_ALERTA = 30;
 const TEMPO_DESTRAVADO = 10;
 const PIN_PADRAO = "1234";
-
-// TODO: substituir esta simulação por Supabase + Google OAuth.
-const USUARIO_MOCK: Usuario = {
-  name: "Usuário SmartLocker",
-  email: "usuario@smartlocker.local",
-};
 
 const ABAS: {
   id: Aba;
@@ -54,9 +68,115 @@ const ABAS: {
   { id: "configuracoes", icone: "⚙", rotulo: "Config." },
 ];
 
+function obterRedirectUrl() {
+  if (Platform.OS === "web") {
+    return makeRedirectUri();
+  }
+
+  const deepLink = Linking.createURL("", {
+    scheme: "smartlocker",
+  });
+
+  return makeRedirectUri({
+    scheme: "smartlocker",
+    native: deepLink,
+  });
+}
+
+async function criarSessaoDaUrl(url: string) {
+  if (!supabase) {
+    throw new Error("Supabase não configurado.");
+  }
+
+  const { params, errorCode } =
+    QueryParams.getQueryParams(url);
+
+  if (errorCode) {
+    throw new Error(errorCode);
+  }
+
+  const accessToken = params.access_token;
+  const refreshToken = params.refresh_token;
+
+  if (!accessToken || !refreshToken) {
+    throw new Error(
+      "A autenticação não retornou uma sessão válida."
+    );
+  }
+
+  const { error } = await supabase.auth.setSession({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+  });
+
+  if (error) {
+    throw error;
+  }
+}
+
+async function buscarUsuarioAutorizado(
+  session: Session
+): Promise<Usuario | null> {
+  if (!supabase) {
+    return null;
+  }
+
+  const emailGoogle = session.user.email
+    ?.trim()
+    .toLowerCase();
+
+  if (!emailGoogle) {
+    return null;
+  }
+
+  const { data, error } = await supabase
+    .from("authorized_users")
+    .select("email, name, active")
+    .eq("email", emailGoogle)
+    .maybeSingle<UsuarioAutorizado>();
+
+  if (error || !data || data.active !== true) {
+    if (error) {
+      console.log(
+        "Falha ao consultar authorized_users:",
+        error.message
+      );
+    }
+
+    return null;
+  }
+
+  const nomeTabela = data.name?.trim();
+  const metadata = session.user.user_metadata;
+  const nomeGoogle =
+    (typeof metadata?.full_name === "string" &&
+      metadata.full_name.trim()) ||
+    (typeof metadata?.name === "string" &&
+      metadata.name.trim()) ||
+    "Usuário Google";
+
+  return {
+    name: nomeTabela || nomeGoogle,
+    email: data.email || emailGoogle,
+  };
+}
+
+function obterIniciais(nome: string) {
+  return nome
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((parte) => parte.charAt(0).toUpperCase())
+    .join("") || "SL";
+}
+
 export default function App() {
   const [usuario, setUsuario] =
     useState<Usuario | null>(null);
+  const [carregandoSessao, setCarregandoSessao] =
+    useState(true);
+  const [entrandoComGoogle, setEntrandoComGoogle] =
+    useState(false);
   const [abaAtiva, setAbaAtiva] =
     useState<Aba>("inicio");
 
@@ -75,6 +195,124 @@ export default function App() {
 
   useEffect(() => {
     prepararPin();
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) {
+      setCarregandoSessao(false);
+      return;
+    }
+
+    const authClient = supabase;
+
+    let ativo = true;
+    let tokenEmValidacao: string | null = null;
+
+    async function verificarSessao(
+      session: Session | null
+    ) {
+      if (!session) {
+        tokenEmValidacao = null;
+
+        if (ativo) {
+          setUsuario(null);
+          setCarregandoSessao(false);
+        }
+
+        return;
+      }
+
+      if (tokenEmValidacao === session.access_token) {
+        return;
+      }
+
+      tokenEmValidacao = session.access_token;
+
+      if (ativo) {
+        setCarregandoSessao(true);
+      }
+
+      const usuarioAutorizado =
+        await buscarUsuarioAutorizado(session);
+
+      if (!ativo) {
+        return;
+      }
+
+      if (!usuarioAutorizado) {
+        await authClient.auth.signOut();
+
+        if (ativo) {
+          setUsuario(null);
+          setCarregandoSessao(false);
+
+          Alert.alert(
+            "Acesso não autorizado",
+            "Esta conta Google não possui acesso ativo ao SmartLocker."
+          );
+        }
+
+        return;
+      }
+
+      setUsuario(usuarioAutorizado);
+      setAbaAtiva("inicio");
+      setCarregandoSessao(false);
+    }
+
+    void authClient.auth.getSession().then(
+      ({ data, error }) => {
+        if (!ativo) {
+          return;
+        }
+
+        if (error) {
+          console.log(
+            "Falha ao recuperar sessão:",
+            error.message
+          );
+          setUsuario(null);
+          setCarregandoSessao(false);
+          return;
+        }
+
+        void verificarSessao(data.session);
+      }
+    );
+
+    const {
+      data: { subscription },
+    } = authClient.auth.onAuthStateChange(
+      (event, session) => {
+        if (event === "SIGNED_OUT") {
+          tokenEmValidacao = null;
+
+          if (ativo) {
+            setUsuario(null);
+            setCarregandoSessao(false);
+          }
+
+          return;
+        }
+
+        if (
+          event === "INITIAL_SESSION" ||
+          event === "SIGNED_IN" ||
+          event === "USER_UPDATED"
+        ) {
+          setTimeout(() => {
+            if (ativo) {
+              void verificarSessao(session);
+            }
+          }, 0);
+        }
+      }
+    );
+
+    return () => {
+      ativo = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   async function prepararPin() {
@@ -115,18 +353,83 @@ export default function App() {
     ].slice(0, 20));
   }
 
-  function simularLoginGoogle() {
-    // Login apenas visual nesta etapa. A autenticação real será feita
-    // futuramente com Supabase + Google OAuth.
-    setUsuario(USUARIO_MOCK);
-    setAbaAtiva("inicio");
+  async function entrarComGoogle() {
+    if (!supabaseConfigured || !supabase) {
+      Alert.alert(
+        "Configuração pendente",
+        "Preencha as variáveis públicas do Supabase para entrar."
+      );
+      return;
+    }
+
+    setEntrandoComGoogle(true);
+
+    try {
+      const redirectTo = obterRedirectUrl();
+      const { data, error } =
+        await supabase.auth.signInWithOAuth({
+          provider: "google",
+          options: {
+            redirectTo,
+            skipBrowserRedirect:
+              Platform.OS !== "web",
+          },
+        });
+
+      if (error) {
+        throw error;
+      }
+
+      if (Platform.OS !== "web") {
+        if (!data.url) {
+          throw new Error(
+            "O Supabase não retornou a URL de autenticação."
+          );
+        }
+
+        const resultado =
+          await WebBrowser.openAuthSessionAsync(
+            data.url,
+            redirectTo
+          );
+
+        if (resultado.type === "success") {
+          await criarSessaoDaUrl(resultado.url);
+        }
+      }
+    } catch (erro) {
+      console.log("Falha no login Google:", erro);
+
+      Alert.alert(
+        "Erro no login",
+        "Não foi possível entrar com o Google. Tente novamente."
+      );
+    } finally {
+      setEntrandoComGoogle(false);
+    }
   }
 
-  function sairDaConta() {
+  async function sairDaConta() {
+    setCarregandoSessao(true);
+
+    const { error } = supabase
+      ? await supabase.auth.signOut()
+      : { error: null };
+
     setUsuario(null);
     setAbaAtiva("inicio");
     setModalPin(false);
     setPinDigitado("");
+    setCarregandoSessao(false);
+
+    if (error) {
+      console.log("Falha ao encerrar sessão:", error.message);
+
+      Alert.alert(
+        "Erro ao sair",
+        "A sessão local foi encerrada, mas ocorreu uma falha de comunicação."
+      );
+    }
   }
 
   /*
@@ -420,6 +723,29 @@ export default function App() {
   const ledVermelho =
     portaAberta || alertaAtivo;
 
+  if (carregandoSessao) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <StatusBar barStyle="light-content" />
+
+        <View style={styles.loadingScreen}>
+          <View style={styles.loginLockCircle}>
+            <Text style={styles.loginLock}>🔒</Text>
+          </View>
+
+          <ActivityIndicator
+            size="small"
+            color="#21C768"
+          />
+
+          <Text style={styles.loadingText}>
+            Verificando acesso...
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   if (!usuario) {
     return (
       <SafeAreaView style={styles.container}>
@@ -460,8 +786,13 @@ export default function App() {
               </Text>
 
               <TouchableOpacity
-                style={styles.googleButton}
-                onPress={simularLoginGoogle}
+                style={[
+                  styles.googleButton,
+                  entrandoComGoogle &&
+                    styles.googleButtonDisabled,
+                ]}
+                onPress={entrarComGoogle}
+                disabled={entrandoComGoogle}
                 activeOpacity={0.85}
                 accessibilityRole="button"
                 accessibilityLabel="Continuar com Google"
@@ -471,7 +802,9 @@ export default function App() {
                 </View>
 
                 <Text style={styles.googleButtonText}>
-                  Continuar com Google
+                  {entrandoComGoogle
+                    ? "Conectando..."
+                    : "Continuar com Google"}
                 </Text>
               </TouchableOpacity>
 
@@ -917,7 +1250,9 @@ export default function App() {
 
                 <View style={styles.accountRow}>
                   <View style={styles.avatar}>
-                    <Text style={styles.avatarText}>US</Text>
+                    <Text style={styles.avatarText}>
+                      {obterIniciais(usuario.name)}
+                    </Text>
                   </View>
 
                   <View style={styles.accountInfo}>
@@ -927,6 +1262,15 @@ export default function App() {
                     <Text style={styles.accountEmail}>
                       {usuario.email}
                     </Text>
+
+                    <View style={styles.googleConnectedRow}>
+                      <View
+                        style={styles.googleConnectedDot}
+                      />
+                      <Text style={styles.googleConnectedText}>
+                        Google conectado
+                      </Text>
+                    </View>
                   </View>
                 </View>
               </View>
@@ -1169,6 +1513,20 @@ const styles = StyleSheet.create({
     alignSelf: "center",
   },
 
+  loadingScreen: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24,
+  },
+
+  loadingText: {
+    color: "#777E84",
+    fontSize: 12,
+    fontWeight: "600",
+    marginTop: 13,
+  },
+
   loginBrand: {
     alignItems: "center",
     marginBottom: 28,
@@ -1240,6 +1598,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderRadius: 14,
     backgroundColor: "#F4F6F7",
+  },
+
+  googleButtonDisabled: {
+    opacity: 0.65,
   },
 
   googleIconBox: {
@@ -1855,6 +2217,26 @@ const styles = StyleSheet.create({
     color: "#747B81",
     fontSize: 11,
     marginTop: 4,
+  },
+
+  googleConnectedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 7,
+  },
+
+  googleConnectedDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    marginRight: 6,
+    backgroundColor: "#21C768",
+  },
+
+  googleConnectedText: {
+    color: "#68C98D",
+    fontSize: 10,
+    fontWeight: "700",
   },
 
   logoutButton: {
