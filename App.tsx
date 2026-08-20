@@ -1,4 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, {
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -16,7 +20,6 @@ import {
 
 import { makeRedirectUri } from "expo-auth-session";
 import * as QueryParams from "expo-auth-session/build/QueryParams";
-import * as Linking from "expo-linking";
 import * as LocalAuthentication from "expo-local-authentication";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
@@ -33,8 +36,12 @@ type Evento = {
   id: number;
   titulo: string;
   detalhe: string;
+  autor: string;
+  email: string | null;
   hora: string;
 };
+
+type OrigemEvento = "usuario" | "sistema";
 
 type Aba =
   | "inicio"
@@ -43,6 +50,7 @@ type Aba =
   | "configuracoes";
 
 type Usuario = {
+  id: string;
   name: string;
   email: string;
 };
@@ -53,9 +61,52 @@ type UsuarioAutorizado = {
   active: boolean;
 };
 
+type ResultadoAutorizacao = {
+  usuario: Usuario | null;
+  erro: {
+    code: string;
+    message: string;
+    details: string | null;
+  } | null;
+};
+
+type LockerMembership = {
+  locker_id: string;
+  role: string;
+  can_open: boolean;
+  can_view_history: boolean;
+};
+
+type RealLocker = {
+  id: string;
+  name: string;
+  device_id: string;
+  is_online: boolean;
+  is_locked: boolean;
+  door_open: boolean;
+  alarm_active: boolean;
+  vibration_detected: boolean;
+  buzzer_active: boolean;
+  last_seen: string | null;
+  updated_at: string | null;
+};
+
+type LockerCommandStatus =
+  | "pending"
+  | "processing"
+  | "completed"
+  | "failed";
+
+type LockerCommandResumo = {
+  id: string;
+  status: LockerCommandStatus;
+};
+
 const TEMPO_ALERTA = 30;
 const TEMPO_DESTRAVADO = 10;
 const PIN_PADRAO = "1234";
+const CALLBACK_OAUTH_NATIVO =
+  "smartlocker://google-auth";
 
 const ABAS: {
   id: Aba;
@@ -70,17 +121,14 @@ const ABAS: {
 
 function obterRedirectUrl() {
   if (Platform.OS === "web") {
+    if (typeof window !== "undefined") {
+      return window.location.origin;
+    }
+
     return makeRedirectUri();
   }
 
-  const deepLink = Linking.createURL("", {
-    scheme: "smartlocker",
-  });
-
-  return makeRedirectUri({
-    scheme: "smartlocker",
-    native: deepLink,
-  });
+  return CALLBACK_OAUTH_NATIVO;
 }
 
 async function criarSessaoDaUrl(url: string) {
@@ -91,12 +139,45 @@ async function criarSessaoDaUrl(url: string) {
   const { params, errorCode } =
     QueryParams.getQueryParams(url);
 
-  if (errorCode) {
-    throw new Error(errorCode);
+  console.log("[AUTH] Callback received");
+
+  const erroCallback =
+    errorCode ?? params.error_code ?? params.error;
+
+  if (erroCallback) {
+    throw new Error(
+      params.error_description ?? erroCallback
+    );
   }
 
   const accessToken = params.access_token;
   const refreshToken = params.refresh_token;
+
+  if (params.code) {
+    console.log("[AUTH] PKCE code received");
+
+    const { data, error } =
+      await supabase.auth.exchangeCodeForSession(
+        params.code
+      );
+
+    if (error) {
+      throw error;
+    }
+
+    if (!data.session) {
+      throw new Error(
+        "O Supabase não criou a sessão PKCE."
+      );
+    }
+
+    console.log(
+      "[AUTH] Session created:",
+      data.session.user.email ?? null
+    );
+
+    return;
+  }
 
   if (!accessToken || !refreshToken) {
     throw new Error(
@@ -104,21 +185,42 @@ async function criarSessaoDaUrl(url: string) {
     );
   }
 
-  const { error } = await supabase.auth.setSession({
-    access_token: accessToken,
-    refresh_token: refreshToken,
-  });
+  console.log("[AUTH] OAuth tokens received");
+
+  const { data, error } =
+    await supabase.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
 
   if (error) {
     throw error;
   }
+
+  if (!data.session) {
+    throw new Error(
+      "O Supabase não criou a sessão OAuth."
+    );
+  }
+
+  console.log(
+    "[AUTH] Session created:",
+    data.session.user.email ?? null
+  );
 }
 
 async function buscarUsuarioAutorizado(
   session: Session
-): Promise<Usuario | null> {
+): Promise<ResultadoAutorizacao> {
   if (!supabase) {
-    return null;
+    return {
+      usuario: null,
+      erro: {
+        code: "SUPABASE_NOT_CONFIGURED",
+        message: "Supabase não configurado.",
+        details: null,
+      },
+    };
   }
 
   const emailGoogle = session.user.email
@@ -126,8 +228,10 @@ async function buscarUsuarioAutorizado(
     .toLowerCase();
 
   if (!emailGoogle) {
-    return null;
+    return { usuario: null, erro: null };
   }
+
+  console.log("[AUTH] User:", emailGoogle);
 
   const { data, error } = await supabase
     .from("authorized_users")
@@ -135,15 +239,37 @@ async function buscarUsuarioAutorizado(
     .eq("email", emailGoogle)
     .maybeSingle<UsuarioAutorizado>();
 
-  if (error || !data || data.active !== true) {
-    if (error) {
-      console.log(
-        "Falha ao consultar authorized_users:",
-        error.message
-      );
-    }
+  if (error) {
+    const erroAutorizacao = {
+      code: error.code,
+      message: error.message,
+      details: error.details,
+    };
 
-    return null;
+    console.log(
+      "[AUTH] Authorization error:",
+      erroAutorizacao
+    );
+
+    return {
+      usuario: null,
+      erro: erroAutorizacao,
+    };
+  }
+
+  console.log(
+    "[AUTH] Authorized user:",
+    data
+      ? {
+          email: data.email,
+          name: data.name,
+          active: data.active,
+        }
+      : null
+  );
+
+  if (!data || data.active !== true) {
+    return { usuario: null, erro: null };
   }
 
   const nomeTabela = data.name?.trim();
@@ -156,10 +282,70 @@ async function buscarUsuarioAutorizado(
     "Usuário Google";
 
   return {
-    name: nomeTabela || nomeGoogle,
-    email: data.email || emailGoogle,
+    usuario: {
+      id: session.user.id,
+      name: nomeTabela || nomeGoogle,
+      email: data.email || emailGoogle,
+    },
+    erro: null,
   };
 }
+
+function resumirSessao(session: Session | null) {
+  if (!session) {
+    return null;
+  }
+
+  return {
+    userId: session.user.id,
+    email: session.user.email ?? null,
+    expiresAt: session.expires_at ?? null,
+  };
+}
+
+function registrarFormatoCallbackWeb() {
+  if (
+    Platform.OS !== "web" ||
+    typeof window === "undefined"
+  ) {
+    return;
+  }
+
+  const url = new URL(window.location.href);
+  const hash = new URLSearchParams(
+    url.hash.replace(/^#/, "")
+  );
+  const possuiCallback =
+    url.searchParams.has("code") ||
+    hash.has("access_token") ||
+    hash.has("refresh_token") ||
+    url.searchParams.has("error") ||
+    hash.has("error");
+
+  if (!possuiCallback) {
+    return;
+  }
+
+  console.log("[AUTH] OAuth callback:", {
+    hasCode: url.searchParams.has("code"),
+    hasAccessToken: hash.has("access_token"),
+    hasRefreshToken: hash.has("refresh_token"),
+    error:
+      url.searchParams.get("error") ??
+      hash.get("error") ??
+      null,
+    errorCode:
+      url.searchParams.get("error_code") ??
+      hash.get("error_code") ??
+      null,
+    errorDescription:
+      url.searchParams.get("error_description") ??
+      hash.get("error_description") ??
+      null,
+  });
+}
+
+registrarFormatoCallbackWeb();
 
 function obterIniciais(nome: string) {
   return nome
@@ -168,6 +354,29 @@ function obterIniciais(nome: string) {
     .slice(0, 2)
     .map((parte) => parte.charAt(0).toUpperCase())
     .join("") || "SL";
+}
+
+function formatarUltimaComunicacao(
+  valor: string | null
+) {
+  if (!valor) {
+    return "Sem comunicação";
+  }
+
+  const data = new Date(valor);
+
+  if (Number.isNaN(data.getTime())) {
+    return valor;
+  }
+
+  return data.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 export default function App() {
@@ -193,6 +402,23 @@ export default function App() {
 
   const [eventos, setEventos] = useState<Evento[]>([]);
 
+  const [lockerMembership, setLockerMembership] =
+    useState<LockerMembership | null>(null);
+  const [realLocker, setRealLocker] =
+    useState<RealLocker | null>(null);
+  const [lockerLoading, setLockerLoading] =
+    useState(false);
+  const [lockerError, setLockerError] =
+    useState<string | null>(null);
+
+  const [commandLoading, setCommandLoading] =
+    useState(false);
+  const [commandError, setCommandError] =
+    useState<string | null>(null);
+  const [comandoAtual, setComandoAtual] =
+    useState<LockerCommandResumo | null>(null);
+  const commandSendingRef = useRef(false);
+
   useEffect(() => {
     prepararPin();
   }, []);
@@ -207,11 +433,13 @@ export default function App() {
 
     let ativo = true;
     let tokenEmValidacao: string | null = null;
+    let validacaoAtual = 0;
 
     async function verificarSessao(
       session: Session | null
     ) {
       if (!session) {
+        validacaoAtual += 1;
         tokenEmValidacao = null;
 
         if (ativo) {
@@ -226,65 +454,105 @@ export default function App() {
         return;
       }
 
+      const idValidacao = ++validacaoAtual;
       tokenEmValidacao = session.access_token;
 
       if (ativo) {
         setCarregandoSessao(true);
       }
 
-      const usuarioAutorizado =
+      const resultadoAutorizacao =
         await buscarUsuarioAutorizado(session);
 
-      if (!ativo) {
+      if (
+        !ativo ||
+        idValidacao !== validacaoAtual
+      ) {
         return;
       }
 
-      if (!usuarioAutorizado) {
+      if (!resultadoAutorizacao.usuario) {
         await authClient.auth.signOut();
 
         if (ativo) {
           setUsuario(null);
           setCarregandoSessao(false);
 
-          Alert.alert(
-            "Acesso não autorizado",
-            "Esta conta Google não possui acesso ativo ao SmartLocker."
-          );
+          if (resultadoAutorizacao.erro) {
+            Alert.alert(
+              "Erro ao verificar autorização",
+              "A sessão Google foi criada, mas o Supabase não permitiu consultar authorized_users. Verifique a policy de SELECT da tabela."
+            );
+          } else {
+            Alert.alert(
+              "Usuário não autorizado",
+              "Esta conta Google não possui acesso ativo ao SmartLocker."
+            );
+          }
         }
 
         return;
       }
 
-      setUsuario(usuarioAutorizado);
+      setUsuario(resultadoAutorizacao.usuario);
       setAbaAtiva("inicio");
       setCarregandoSessao(false);
     }
 
-    void authClient.auth.getSession().then(
-      ({ data, error }) => {
+    void authClient.auth
+      .getSession()
+      .then(({ data, error }) => {
         if (!ativo) {
           return;
         }
 
         if (error) {
           console.log(
-            "Falha ao recuperar sessão:",
-            error.message
+            "[AUTH] Initial session error:",
+            {
+              name: error.name,
+              message: error.message,
+            }
           );
           setUsuario(null);
           setCarregandoSessao(false);
           return;
         }
 
+        console.log(
+          "[AUTH] Initial session:",
+          resumirSessao(data.session)
+        );
+
         void verificarSessao(data.session);
-      }
-    );
+      })
+      .catch((error: unknown) => {
+        if (!ativo) {
+          return;
+        }
+
+        console.log(
+          "[AUTH] Initial session error:",
+          error instanceof Error
+            ? error.message
+            : "Erro desconhecido"
+        );
+        setUsuario(null);
+        setCarregandoSessao(false);
+      });
 
     const {
       data: { subscription },
     } = authClient.auth.onAuthStateChange(
       (event, session) => {
+        console.log("[AUTH] Auth event:", event);
+        console.log(
+          "[AUTH] User:",
+          session?.user?.email ?? null
+        );
+
         if (event === "SIGNED_OUT") {
+          validacaoAtual += 1;
           tokenEmValidacao = null;
 
           if (ativo) {
@@ -298,7 +566,8 @@ export default function App() {
         if (
           event === "INITIAL_SESSION" ||
           event === "SIGNED_IN" ||
-          event === "USER_UPDATED"
+          event === "USER_UPDATED" ||
+          event === "TOKEN_REFRESHED"
         ) {
           setTimeout(() => {
             if (ativo) {
@@ -314,6 +583,178 @@ export default function App() {
       subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    let ativo = true;
+
+    if (!usuario || !supabase) {
+      setLockerMembership(null);
+      setRealLocker(null);
+      setLockerLoading(false);
+      setLockerError(null);
+      commandSendingRef.current = false;
+      setCommandLoading(false);
+      setCommandError(null);
+      setComandoAtual(null);
+      return () => {
+        ativo = false;
+      };
+    }
+
+    const authClient = supabase;
+    const userId = usuario.id;
+
+    async function carregarLockerReal() {
+      setLockerLoading(true);
+      setLockerError(null);
+      setLockerMembership(null);
+      setRealLocker(null);
+
+      console.log("[LOCKER] Loading membership");
+
+      const { data: membership, error: membershipError } =
+        await authClient
+          .from("locker_members")
+          .select(
+            "locker_id, role, can_open, can_view_history"
+          )
+          .eq("user_id", userId)
+          .maybeSingle<LockerMembership>();
+
+      if (!ativo) {
+        return;
+      }
+
+      if (membershipError) {
+        console.log("[LOCKER] Membership error:", {
+          code: membershipError.code,
+          message: membershipError.message,
+          details: membershipError.details,
+        });
+        setLockerError(
+          "Não foi possível carregar o SmartLocker."
+        );
+        setLockerLoading(false);
+        return;
+      }
+
+      console.log("[LOCKER] Membership loaded");
+
+      if (!membership) {
+        setLockerError(
+          "Nenhum SmartLocker vinculado à sua conta."
+        );
+        setLockerLoading(false);
+        return;
+      }
+
+      setLockerMembership(membership);
+      console.log(
+        "[LOCKER] Locker ID:",
+        membership.locker_id
+      );
+      console.log("[LOCKER] Loading locker");
+
+      const { data: locker, error: lockerErrorResult } =
+        await authClient
+          .from("smart_lockers")
+          .select(
+            "id, name, device_id, is_online, is_locked, door_open, alarm_active, vibration_detected, buzzer_active, last_seen, updated_at"
+          )
+          .eq("id", membership.locker_id)
+          .maybeSingle<RealLocker>();
+
+      if (!ativo) {
+        return;
+      }
+
+      if (lockerErrorResult) {
+        console.log("[LOCKER] Locker error:", {
+          code: lockerErrorResult.code,
+          message: lockerErrorResult.message,
+          details: lockerErrorResult.details,
+        });
+        setLockerError(
+          "Não foi possível carregar o SmartLocker."
+        );
+        setLockerLoading(false);
+        return;
+      }
+
+      if (!locker) {
+        console.log(
+          "[LOCKER] Locker error:",
+          "Registro não encontrado ou bloqueado por RLS."
+        );
+        setLockerError(
+          "Não foi possível carregar o SmartLocker."
+        );
+        setLockerLoading(false);
+        return;
+      }
+
+      setRealLocker(locker);
+      setLockerLoading(false);
+
+      console.log("[LOCKER] Locker loaded");
+      console.log("[LOCKER] Device:", locker.device_id);
+      console.log("[LOCKER] Online:", locker.is_online);
+      console.log("[LOCKER] Locked:", locker.is_locked);
+      console.log("[LOCKER] Door open:", locker.door_open);
+    }
+
+    void carregarLockerReal();
+
+    return () => {
+      ativo = false;
+    };
+  }, [usuario?.id]);
+
+  useEffect(() => {
+    const lockerId = lockerMembership?.locker_id;
+
+    if (!supabase || !lockerId) {
+      return;
+    }
+
+    const authClient = supabase;
+    const channel = authClient
+      .channel(`smart-locker-${lockerId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "smart_lockers",
+          filter: `id=eq.${lockerId}`,
+        },
+        (payload) => {
+          const lockerAtualizado =
+            payload.new as RealLocker;
+
+          if (lockerAtualizado.id !== lockerId) {
+            return;
+          }
+
+          console.log(
+            "[LOCKER] Realtime update received"
+          );
+          setRealLocker(lockerAtualizado);
+          setLockerError(null);
+        }
+      )
+      .subscribe((status) => {
+        console.log(
+          "[LOCKER] Realtime status:",
+          status
+        );
+      });
+
+    return () => {
+      console.log("[LOCKER] Realtime removed");
+      void authClient.removeChannel(channel);
+    };
+  }, [lockerMembership?.locker_id]);
 
   async function prepararPin() {
     const disponivel = await SecureStore.isAvailableAsync();
@@ -334,13 +775,25 @@ export default function App() {
 
   function registrarEvento(
     titulo: string,
-    detalhe: string
+    detalhe: string,
+    origem: OrigemEvento = "usuario"
   ) {
+    const eventoDoSistema = origem === "sistema";
     const evento: Evento = {
       id: Date.now() + Math.random(),
       titulo,
       detalhe,
-      hora: new Date().toLocaleTimeString("pt-BR", {
+      autor: eventoDoSistema
+        ? "Sistema SmartLocker"
+        : usuario?.name ||
+          usuario?.email ||
+          "Usuário autenticado",
+      email: eventoDoSistema
+        ? null
+        : usuario?.email ?? null,
+      hora: new Date().toLocaleString("pt-BR", {
+        day: "2-digit",
+        month: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
@@ -352,6 +805,17 @@ export default function App() {
       ...atual,
     ].slice(0, 20));
   }
+
+  useEffect(() => {
+    if (!usuario) {
+      return;
+    }
+
+    registrarEvento(
+      "Sessão iniciada",
+      "Login Google confirmado"
+    );
+  }, [usuario?.email]);
 
   async function entrarComGoogle() {
     if (!supabaseConfigured || !supabase) {
@@ -366,6 +830,12 @@ export default function App() {
 
     try {
       const redirectTo = obterRedirectUrl();
+
+      console.log("[AUTH] OAuth start:", {
+        platform: Platform.OS,
+        redirectTo,
+      });
+
       const { data, error } =
         await supabase.auth.signInWithOAuth({
           provider: "google",
@@ -373,6 +843,13 @@ export default function App() {
             redirectTo,
             skipBrowserRedirect:
               Platform.OS !== "web",
+            ...(Platform.OS !== "web"
+              ? {
+                  queryParams: {
+                    prompt: "consent",
+                  },
+                }
+              : {}),
           },
         });
 
@@ -381,17 +858,32 @@ export default function App() {
       }
 
       if (Platform.OS !== "web") {
+        console.log(
+          "[AUTH] OAuth URL created:",
+          Boolean(data.url)
+        );
+
         if (!data.url) {
           throw new Error(
             "O Supabase não retornou a URL de autenticação."
           );
         }
 
+        console.log("[AUTH] Opening OAuth browser");
+
         const resultado =
           await WebBrowser.openAuthSessionAsync(
             data.url,
-            redirectTo
+            CALLBACK_OAUTH_NATIVO,
+            {
+              showInRecents: true,
+            }
           );
+
+        console.log(
+          "[AUTH] OAuth browser result:",
+          resultado.type
+        );
 
         if (resultado.type === "success") {
           await criarSessaoDaUrl(resultado.url);
@@ -410,6 +902,19 @@ export default function App() {
   }
 
   async function sairDaConta() {
+    registrarEvento(
+      "Sessão encerrada",
+      "Logout realizado pelo usuário"
+    );
+
+    setLockerMembership(null);
+    setRealLocker(null);
+    setLockerLoading(false);
+    setLockerError(null);
+    commandSendingRef.current = false;
+    setCommandLoading(false);
+    setCommandError(null);
+    setComandoAtual(null);
     setCarregandoSessao(true);
 
     const { error } = supabase
@@ -445,9 +950,21 @@ export default function App() {
       return;
     }
 
+    const abertaEm = Date.now();
+
+    setSegundosAberta(0);
+
+    const atualizarTempoAberta = () => {
+      const segundosDecorridos = Math.floor(
+        (Date.now() - abertaEm) / 1000
+      );
+
+      setSegundosAberta(segundosDecorridos);
+    };
+
     const intervalo = setInterval(() => {
-      setSegundosAberta((atual) => atual + 1);
-    }, 1000);
+      atualizarTempoAberta();
+    }, 250);
 
     return () => clearInterval(intervalo);
   }, [portaAberta]);
@@ -455,16 +972,18 @@ export default function App() {
   useEffect(() => {
     if (
       portaAberta &&
-      segundosAberta === TEMPO_ALERTA
+      segundosAberta >= TEMPO_ALERTA &&
+      !alertaAtivo
     ) {
       setAlertaAtivo(true);
 
       registrarEvento(
         "ALERTA",
-        "Porta aberta por muito tempo"
+        "Porta aberta por muito tempo",
+        "sistema"
       );
     }
-  }, [segundosAberta, portaAberta]);
+  }, [segundosAberta, portaAberta, alertaAtivo]);
 
   /*
     ======================================================
@@ -486,7 +1005,8 @@ export default function App() {
 
       registrarEvento(
         "Cofre travado",
-        "Tempo para abertura expirou"
+        "Tempo para abertura expirou",
+        "sistema"
       );
     }, TEMPO_DESTRAVADO * 1000);
 
@@ -510,7 +1030,9 @@ export default function App() {
     }
 
     setTravaDestravada(true);
-    setUltimoAcesso(metodo);
+    setUltimoAcesso(
+      `${usuario?.name || usuario?.email || "Usuário autenticado"} • ${metodo}`
+    );
 
     registrarEvento(
       "Acesso autorizado",
@@ -529,7 +1051,7 @@ export default function App() {
     ======================================================
   */
 
-  async function abrirComBiometria() {
+  async function autenticarBiometria() {
     try {
       const hardware =
         await LocalAuthentication.hasHardwareAsync();
@@ -540,7 +1062,7 @@ export default function App() {
           "Este dispositivo não possui biometria disponível."
         );
 
-        return;
+        return null;
       }
 
       const cadastrada =
@@ -552,7 +1074,7 @@ export default function App() {
           "Cadastre uma digital ou reconhecimento facial no aparelho."
         );
 
-        return;
+        return null;
       }
 
       const tipos =
@@ -572,7 +1094,7 @@ export default function App() {
           "Biometria não confirmada"
         );
 
-        return;
+        return null;
       }
 
       let metodo = "APP - BIOMETRIA";
@@ -597,7 +1119,7 @@ export default function App() {
         metodo = "APP - DIGITAL";
       }
 
-      liberarCofre(metodo);
+      return metodo;
     } catch (erro) {
       console.log(erro);
 
@@ -605,6 +1127,185 @@ export default function App() {
         "Erro",
         "Não foi possível iniciar a autenticação biométrica."
       );
+
+      return null;
+    }
+  }
+
+  async function abrirComBiometria() {
+    const metodo = await autenticarBiometria();
+
+    if (metodo) {
+      liberarCofre(metodo);
+    }
+  }
+
+  async function enviarComandoOpen() {
+    if (commandSendingRef.current) {
+      return;
+    }
+
+    console.log("[COMMAND] Preparing OPEN");
+    setCommandError(null);
+
+    if (!supabase || !lockerMembership || !realLocker) {
+      const mensagem =
+        "Não foi possível identificar o SmartLocker vinculado.";
+      setCommandError(mensagem);
+      Alert.alert("SmartLocker indisponível", mensagem);
+      return;
+    }
+
+    if (!lockerMembership.can_open) {
+      const mensagem =
+        "Você não possui permissão para abrir este SmartLocker.";
+      setCommandError(mensagem);
+      Alert.alert("Acesso não permitido", mensagem);
+      return;
+    }
+
+    if (realLocker.id !== lockerMembership.locker_id) {
+      const mensagem =
+        "Os dados do SmartLocker estão inconsistentes. Recarregue o aplicativo.";
+      setCommandError(mensagem);
+      Alert.alert("SmartLocker indisponível", mensagem);
+      return;
+    }
+
+    commandSendingRef.current = true;
+    setCommandLoading(true);
+
+    try {
+      const metodo = await autenticarBiometria();
+
+      if (!metodo) {
+        return;
+      }
+
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
+
+      if (sessionError || !session) {
+        console.log("[COMMAND] Session error:", {
+          message:
+            sessionError?.message ??
+            "Sessão não encontrada",
+        });
+        const mensagem =
+          "Sua sessão expirou. Entre novamente para continuar.";
+        setCommandError(mensagem);
+        Alert.alert("Sessão inválida", mensagem);
+        return;
+      }
+
+      if (session.user.id !== usuario?.id) {
+        const mensagem =
+          "A sessão atual não corresponde ao usuário autorizado.";
+        setCommandError(mensagem);
+        Alert.alert("Sessão inválida", mensagem);
+        return;
+      }
+
+      console.log("[COMMAND] Checking active commands");
+
+      const {
+        data: comandoAtivo,
+        error: activeCommandError,
+      } = await supabase
+        .from("locker_commands")
+        .select("id, status")
+        .eq("locker_id", lockerMembership.locker_id)
+        .eq("command", "OPEN")
+        .in("status", ["pending", "processing"])
+        .limit(1)
+        .maybeSingle<LockerCommandResumo>();
+
+      if (activeCommandError) {
+        console.log(
+          "[COMMAND] Active command check error:",
+          {
+            code: activeCommandError.code,
+            message: activeCommandError.message,
+            details: activeCommandError.details,
+          }
+        );
+        const mensagem =
+          "Não foi possível verificar os comandos de abertura.";
+        setCommandError(mensagem);
+        Alert.alert("Erro ao enviar comando", mensagem);
+        return;
+      }
+
+      if (comandoAtivo) {
+        setComandoAtual(comandoAtivo);
+        const mensagem =
+          "Já existe um comando de abertura em andamento.";
+        setCommandError(mensagem);
+        Alert.alert("Abertura em andamento", mensagem);
+        return;
+      }
+
+      console.log("[COMMAND] Sending OPEN");
+
+      const { data: comandoCriado, error: insertError } =
+        await supabase
+          .from("locker_commands")
+          .insert({
+            locker_id: lockerMembership.locker_id,
+            requested_by: session.user.id,
+            command: "OPEN",
+            status: "pending",
+            source: "app",
+          })
+          .select("id, status")
+          .single<LockerCommandResumo>();
+
+      if (insertError) {
+        console.log("[COMMAND] OPEN error:", {
+          code: insertError.code,
+          message: insertError.message,
+          details: insertError.details,
+        });
+        const mensagem =
+          "Não foi possível enviar o comando de abertura.";
+        setCommandError(mensagem);
+        Alert.alert("Erro ao enviar comando", mensagem);
+        return;
+      }
+
+      setComandoAtual(comandoCriado);
+      setCommandError(null);
+
+      console.log("[COMMAND] OPEN created");
+      console.log(
+        "[COMMAND] Command ID:",
+        comandoCriado.id
+      );
+      console.log(
+        "[COMMAND] Status:",
+        comandoCriado.status
+      );
+
+      Alert.alert(
+        "Comando enviado",
+        "Comando de abertura enviado."
+      );
+    } catch (erro) {
+      console.log("[COMMAND] Unexpected error:", {
+        message:
+          erro instanceof Error
+            ? erro.message
+            : "Erro desconhecido",
+      });
+      const mensagem =
+        "Não foi possível enviar o comando de abertura.";
+      setCommandError(mensagem);
+      Alert.alert("Erro ao enviar comando", mensagem);
+    } finally {
+      commandSendingRef.current = false;
+      setCommandLoading(false);
     }
   }
 
@@ -704,7 +1405,8 @@ export default function App() {
 
       registrarEvento(
         "Trava automática",
-        "Servo retornou para posição fechada"
+        "Servo retornou para posição fechada",
+        "sistema"
       );
     }, 500);
   }
@@ -1010,6 +1712,145 @@ export default function App() {
           </Text>
         </TouchableOpacity>
 
+        {/* ESTADO REAL DO SUPABASE */}
+
+        <View style={styles.card}>
+          <Text style={styles.tituloCard}>
+            SMARTLOCKER REAL
+          </Text>
+
+          <Text style={styles.lockerSourceText}>
+            Supabase • somente leitura
+          </Text>
+
+          {lockerLoading ? (
+            <View style={styles.lockerLoadingRow}>
+              <ActivityIndicator
+                size="small"
+                color="#21C768"
+              />
+              <Text style={styles.lockerLoadingText}>
+                Carregando SmartLocker...
+              </Text>
+            </View>
+          ) : lockerError ? (
+            <Text style={styles.lockerErrorText}>
+              {lockerError}
+            </Text>
+          ) : realLocker ? (
+            <>
+              <LinhaStatus
+                titulo="Nome"
+                valor={realLocker.name}
+              />
+              <LinhaStatus
+                titulo="Dispositivo"
+                valor={realLocker.device_id}
+              />
+              <LinhaStatus
+                titulo="Estado"
+                valor={
+                  realLocker.is_online
+                    ? "Online"
+                    : "Offline"
+                }
+              />
+              <LinhaStatus
+                titulo="Trava"
+                valor={
+                  realLocker.is_locked
+                    ? "Travado"
+                    : "Destravado"
+                }
+              />
+              <LinhaStatus
+                titulo="Porta"
+                valor={
+                  realLocker.door_open
+                    ? "Aberta"
+                    : "Fechada"
+                }
+              />
+              <LinhaStatus
+                titulo="Alarme"
+                valor={
+                  realLocker.alarm_active
+                    ? "Ativo"
+                    : "Normal"
+                }
+              />
+              <LinhaStatus
+                titulo="Vibração"
+                valor={
+                  realLocker.vibration_detected
+                    ? "Detectada"
+                    : "Normal"
+                }
+              />
+              <LinhaStatus
+                titulo="Buzzer"
+                valor={
+                  realLocker.buzzer_active
+                    ? "Ativo"
+                    : "Inativo"
+                }
+              />
+              <LinhaStatus
+                titulo="Última comunicação"
+                valor={formatarUltimaComunicacao(
+                  realLocker.last_seen
+                )}
+              />
+
+              <TouchableOpacity
+                style={[
+                  styles.realOpenButton,
+                  commandLoading &&
+                    styles.realOpenButtonDisabled,
+                ]}
+                onPress={enviarComandoOpen}
+                disabled={commandLoading}
+                activeOpacity={0.84}
+                accessibilityRole="button"
+                accessibilityLabel="Enviar comando de abertura para o SmartLocker real"
+              >
+                {commandLoading && (
+                  <ActivityIndicator
+                    size="small"
+                    color="#041C0D"
+                  />
+                )}
+                <Text style={styles.realOpenButtonText}>
+                  {commandLoading
+                    ? "Enviando comando..."
+                    : "ABRIR SMARTLOCKER REAL"}
+                </Text>
+              </TouchableOpacity>
+
+              <Text style={styles.realOpenHint}>
+                Exige biometria e cria um comando OPEN
+                pendente.
+              </Text>
+
+              {commandError && (
+                <Text style={styles.commandErrorText}>
+                  {commandError}
+                </Text>
+              )}
+
+              {comandoAtual && !commandError && (
+                <Text style={styles.commandStatusText}>
+                  Comando atual: OPEN • {comandoAtual.status}
+                </Text>
+              )}
+            </>
+          ) : (
+            <Text style={styles.lockerErrorText}>
+              Nenhum SmartLocker carregado.
+            </Text>
+          )}
+        </View>
+
         {/* SIMULADOR */}
 
         <View style={styles.card}>
@@ -1098,7 +1939,7 @@ export default function App() {
             <>
               <CabecalhoTela
                 titulo="Histórico"
-                subtitulo="Eventos desta sessão"
+                subtitulo="Eventos identificados por usuário"
               />
 
               <View
@@ -1137,6 +1978,13 @@ export default function App() {
 
                         <Text style={styles.eventoDetalhe}>
                           {evento.detalhe}
+                        </Text>
+
+                        <Text style={styles.eventoAutor}>
+                          {evento.autor}
+                          {evento.email
+                            ? ` • ${evento.email}`
+                            : ""}
                         </Text>
                       </View>
 
@@ -1971,6 +2819,78 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
 
+  lockerSourceText: {
+    color: "#21A85A",
+    fontSize: 11,
+    fontWeight: "700",
+    marginBottom: 8,
+  },
+
+  lockerLoadingRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    paddingVertical: 12,
+  },
+
+  lockerLoadingText: {
+    color: "#777E84",
+    fontSize: 12,
+    marginLeft: 10,
+  },
+
+  lockerErrorText: {
+    color: "#F0A84B",
+    fontSize: 12,
+    lineHeight: 19,
+    paddingVertical: 8,
+  },
+
+  realOpenButton: {
+    alignItems: "center",
+    backgroundColor: "#21C768",
+    borderRadius: 14,
+    flexDirection: "row",
+    justifyContent: "center",
+    marginTop: 16,
+    minHeight: 50,
+    paddingHorizontal: 16,
+  },
+
+  realOpenButtonDisabled: {
+    backgroundColor: "#4B765A",
+  },
+
+  realOpenButtonText: {
+    color: "#041C0D",
+    fontSize: 12,
+    fontWeight: "900",
+    marginLeft: 8,
+  },
+
+  realOpenHint: {
+    color: "#656D73",
+    fontSize: 10,
+    lineHeight: 16,
+    marginTop: 8,
+    textAlign: "center",
+  },
+
+  commandErrorText: {
+    color: "#F0A84B",
+    fontSize: 11,
+    lineHeight: 17,
+    marginTop: 8,
+    textAlign: "center",
+  },
+
+  commandStatusText: {
+    color: "#21A85A",
+    fontSize: 11,
+    fontWeight: "700",
+    marginTop: 8,
+    textAlign: "center",
+  },
+
   /* ======================================================
      SIMULAÇÃO DO SENSOR
      ====================================================== */
@@ -2073,6 +2993,13 @@ const styles = StyleSheet.create({
     color: "#676E74",
     fontSize: 11,
     marginTop: 3,
+  },
+
+  eventoAutor: {
+    color: "#21A85A",
+    fontSize: 10,
+    fontWeight: "600",
+    marginTop: 4,
   },
 
   eventoHora: {

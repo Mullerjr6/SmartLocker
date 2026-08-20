@@ -30,6 +30,7 @@ export const supabase: SupabaseClient | null =
             persistSession: true,
             detectSessionInUrl:
               Platform.OS === "web",
+            flowType: "pkce",
             lock: processLock,
           },
         }
