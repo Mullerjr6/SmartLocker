@@ -32,16 +32,15 @@ import {
 
 WebBrowser.maybeCompleteAuthSession();
 
-type Evento = {
-  id: number;
-  titulo: string;
-  detalhe: string;
-  autor: string;
-  email: string | null;
-  hora: string;
+type LockerEvent = {
+  id: string | number;
+  locker_id: string;
+  event_type: string;
+  source: string | null;
+  message: string | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
 };
-
-type OrigemEvento = "usuario" | "sistema";
 
 type Aba =
   | "inicio"
@@ -83,7 +82,6 @@ type RealLocker = {
   device_id: string;
   is_online: boolean;
   is_locked: boolean;
-  door_open: boolean;
   alarm_active: boolean;
   vibration_detected: boolean;
   buzzer_active: boolean;
@@ -102,9 +100,8 @@ type LockerCommandResumo = {
   status: LockerCommandStatus;
 };
 
-const TEMPO_ALERTA = 30;
-const TEMPO_DESTRAVADO = 10;
 const PIN_PADRAO = "1234";
+const LIMITE_HEARTBEAT_MS = 25_000;
 const CALLBACK_OAUTH_NATIVO =
   "smartlocker://google-auth";
 
@@ -379,6 +376,126 @@ function formatarUltimaComunicacao(
   });
 }
 
+function formatarDataEvento(valor: string) {
+  const data = new Date(valor);
+
+  if (Number.isNaN(data.getTime())) {
+    return "Data indisponível";
+  }
+
+  const agora = new Date();
+  const ontem = new Date(agora);
+  ontem.setDate(agora.getDate() - 1);
+
+  const mesmaData = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  const horario = data.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  if (mesmaData(data, agora)) {
+    return `Hoje, ${horario}`;
+  }
+
+  if (mesmaData(data, ontem)) {
+    return `Ontem, ${horario}`;
+  }
+
+  return `${data.toLocaleDateString("pt-BR")}, ${horario}`;
+}
+
+function obterTimestampEvento(valor: string) {
+  const timestamp = new Date(valor).getTime();
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function obterSensorEvento(evento: LockerEvent) {
+  const sensor = evento.metadata?.sensor;
+  return typeof sensor === "string" && sensor.trim()
+    ? sensor.trim()
+    : null;
+}
+
+function obterApresentacaoEvento(evento: LockerEvent) {
+  switch (evento.event_type) {
+    case "VIBRATION_ALERT":
+      return {
+        titulo: "ALERTA DE SEGURANÇA",
+        subtitulo: "Vibração ou impacto detectado",
+        icone: "🚨",
+        variante: "alerta" as const,
+      };
+    case "OPEN_COMPLETED":
+      return {
+        titulo: "SmartLocker destravado",
+        subtitulo: "Comando executado com sucesso",
+        icone: "✓",
+        variante: "sucesso" as const,
+      };
+    case "OPEN_FAILED":
+      return {
+        titulo: "Falha ao destravar",
+        subtitulo: "Não foi possível executar o comando",
+        icone: "!",
+        variante: "falha" as const,
+      };
+    default:
+      return {
+        titulo: evento.event_type,
+        subtitulo: "Evento registrado pelo SmartLocker",
+        icone: "•",
+        variante: "neutro" as const,
+      };
+  }
+}
+
+function lockerEventValido(
+  evento: unknown
+): evento is LockerEvent {
+  if (!evento || typeof evento !== "object") {
+    return false;
+  }
+
+  const candidato = evento as Partial<LockerEvent>;
+  return (
+    (typeof candidato.id === "string" ||
+      (typeof candidato.id === "number" &&
+        Number.isFinite(candidato.id))) &&
+    typeof candidato.locker_id === "string" &&
+    typeof candidato.event_type === "string" &&
+    typeof candidato.created_at === "string"
+  );
+}
+
+function obterFeedbackComando(
+  status: LockerCommandStatus
+) {
+  switch (status) {
+    case "pending":
+      return "Aguardando SmartLocker";
+    case "processing":
+      return "SmartLocker executando comando";
+    case "completed":
+      return "SmartLocker destravado";
+    case "failed":
+      return "Não foi possível executar o comando";
+  }
+}
+
+function statusComandoValido(
+  status: unknown
+): status is LockerCommandStatus {
+  return (
+    status === "pending" ||
+    status === "processing" ||
+    status === "completed" ||
+    status === "failed"
+  );
+}
+
 export default function App() {
   const [usuario, setUsuario] =
     useState<Usuario | null>(null);
@@ -389,18 +506,14 @@ export default function App() {
   const [abaAtiva, setAbaAtiva] =
     useState<Aba>("inicio");
 
-  const [travaDestravada, setTravaDestravada] = useState(false);
-  const [portaAberta, setPortaAberta] = useState(false);
-
-  const [segundosAberta, setSegundosAberta] = useState(0);
-  const [alertaAtivo, setAlertaAtivo] = useState(false);
-
   const [modalPin, setModalPin] = useState(false);
   const [pinDigitado, setPinDigitado] = useState("");
 
-  const [ultimoAcesso, setUltimoAcesso] = useState("Nenhum");
-
-  const [eventos, setEventos] = useState<Evento[]>([]);
+  const [eventos, setEventos] = useState<LockerEvent[]>([]);
+  const [historyLoading, setHistoryLoading] =
+    useState(false);
+  const [historyError, setHistoryError] =
+    useState<string | null>(null);
 
   const [lockerMembership, setLockerMembership] =
     useState<LockerMembership | null>(null);
@@ -417,6 +530,8 @@ export default function App() {
     useState<string | null>(null);
   const [comandoAtual, setComandoAtual] =
     useState<LockerCommandResumo | null>(null);
+  const [relogioHeartbeat, setRelogioHeartbeat] =
+    useState(() => Date.now());
   const commandSendingRef = useRef(false);
 
   useEffect(() => {
@@ -659,7 +774,7 @@ export default function App() {
         await authClient
           .from("smart_lockers")
           .select(
-            "id, name, device_id, is_online, is_locked, door_open, alarm_active, vibration_detected, buzzer_active, last_seen, updated_at"
+            "id, name, device_id, is_online, is_locked, alarm_active, vibration_detected, buzzer_active, last_seen, updated_at"
           )
           .eq("id", membership.locker_id)
           .maybeSingle<RealLocker>();
@@ -700,7 +815,6 @@ export default function App() {
       console.log("[LOCKER] Device:", locker.device_id);
       console.log("[LOCKER] Online:", locker.is_online);
       console.log("[LOCKER] Locked:", locker.is_locked);
-      console.log("[LOCKER] Door open:", locker.door_open);
     }
 
     void carregarLockerReal();
@@ -756,6 +870,276 @@ export default function App() {
     };
   }, [lockerMembership?.locker_id]);
 
+  useEffect(() => {
+    if (!usuario || !realLocker) {
+      return;
+    }
+
+    setRelogioHeartbeat(Date.now());
+
+    const intervalo = setInterval(() => {
+      setRelogioHeartbeat(Date.now());
+    }, 5_000);
+
+    return () => clearInterval(intervalo);
+  }, [usuario?.id, realLocker?.id]);
+
+  useEffect(() => {
+    const lockerId = lockerMembership?.locker_id;
+    const commandId = comandoAtual?.id;
+
+    if (!supabase || !lockerId || !commandId) {
+      return;
+    }
+
+    const authClient = supabase;
+    const channel = authClient
+      .channel(`locker-command-${lockerId}-${commandId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "locker_commands",
+          filter: `locker_id=eq.${lockerId}`,
+        },
+        (payload) => {
+          const command = payload.new as {
+            id?: unknown;
+            status?: unknown;
+          };
+
+          if (
+            command.id !== commandId ||
+            !statusComandoValido(command.status)
+          ) {
+            return;
+          }
+
+          console.log(
+            "[COMMAND] Realtime status:",
+            command.status
+          );
+          setComandoAtual({
+            id: commandId,
+            status: command.status,
+          });
+          setCommandError(null);
+        }
+      )
+      .subscribe((status) => {
+        console.log(
+          "[COMMAND] Realtime subscription:",
+          status
+        );
+      });
+
+    return () => {
+      console.log("[COMMAND] Realtime removed");
+      void authClient.removeChannel(channel);
+    };
+  }, [lockerMembership?.locker_id, comandoAtual?.id]);
+
+  useEffect(() => {
+    let ativo = true;
+    const lockerId = lockerMembership?.locker_id;
+    const canViewHistory =
+      lockerMembership?.can_view_history === true;
+
+    setEventos([]);
+    setHistoryError(null);
+
+    if (!usuario || !supabase || !lockerId) {
+      setHistoryLoading(false);
+      return () => {
+        ativo = false;
+      };
+    }
+
+    if (!canViewHistory) {
+      setHistoryLoading(false);
+      setHistoryError(
+        "Você não possui permissão para visualizar o histórico."
+      );
+      return () => {
+        ativo = false;
+      };
+    }
+
+    const authClient = supabase;
+    const userId = usuario.id;
+
+    async function carregarHistoricoReal() {
+      setHistoryLoading(true);
+      console.log("[HISTORY] Loading locker events");
+
+      const {
+        data: { session },
+        error: sessionError,
+      } = await authClient.auth.getSession();
+
+      if (!ativo) {
+        return;
+      }
+
+      if (
+        sessionError ||
+        !session ||
+        session.user.id !== userId
+      ) {
+        setHistoryError(
+          "Não foi possível validar sua sessão para carregar o histórico."
+        );
+        setHistoryLoading(false);
+        return;
+      }
+
+      const { data, error } = await authClient
+        .from("locker_events")
+        .select(
+          "id, locker_id, event_type, source, message, metadata, created_at"
+        )
+        .eq("locker_id", lockerId)
+        .order("created_at", { ascending: false })
+        .limit(50)
+        .returns<LockerEvent[]>();
+
+      if (!ativo) {
+        return;
+      }
+
+      if (error) {
+        console.log("[HISTORY] Load error:", {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+        });
+        setHistoryError(
+          "Não foi possível carregar os eventos agora."
+        );
+        setHistoryLoading(false);
+        return;
+      }
+
+      const eventosCarregados = (data ?? []).filter(
+        lockerEventValido
+      );
+      setEventos((eventosRealtime) => {
+        const ids = new Set<string>();
+
+        return [
+          ...eventosCarregados,
+          ...eventosRealtime,
+        ]
+          .filter((evento) => {
+            const id = String(evento.id);
+
+            if (ids.has(id)) {
+              return false;
+            }
+
+            ids.add(id);
+            return true;
+          })
+          .sort(
+            (a, b) =>
+              obterTimestampEvento(b.created_at) -
+              obterTimestampEvento(a.created_at)
+          )
+          .slice(0, 50);
+      });
+      setHistoryLoading(false);
+      console.log(
+        "[HISTORY] Events loaded:",
+        data?.length ?? 0
+      );
+    }
+
+    void carregarHistoricoReal();
+
+    return () => {
+      ativo = false;
+    };
+  }, [
+    usuario?.id,
+    lockerMembership?.locker_id,
+    lockerMembership?.can_view_history,
+  ]);
+
+  useEffect(() => {
+    const lockerId = lockerMembership?.locker_id;
+
+    if (
+      !usuario ||
+      !supabase ||
+      !lockerId ||
+      lockerMembership?.can_view_history !== true
+    ) {
+      return;
+    }
+
+    const authClient = supabase;
+    const channel = authClient
+      .channel(`locker-events-${lockerId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "locker_events",
+          filter: `locker_id=eq.${lockerId}`,
+        },
+        (payload) => {
+          if (!lockerEventValido(payload.new)) {
+            console.log(
+              "[HISTORY] Ignored invalid realtime event"
+            );
+            return;
+          }
+
+          const novoEvento = payload.new;
+
+          if (novoEvento.locker_id !== lockerId) {
+            return;
+          }
+
+          console.log("[HISTORY] Realtime event received:", {
+            id: novoEvento.id,
+            type: novoEvento.event_type,
+          });
+          setEventos((atuais) => {
+            if (
+              atuais.some(
+                (evento) =>
+                  String(evento.id) ===
+                  String(novoEvento.id)
+              )
+            ) {
+              return atuais;
+            }
+
+            return [novoEvento, ...atuais].slice(0, 50);
+          });
+          setHistoryError(null);
+        }
+      )
+      .subscribe((status) => {
+        console.log(
+          "[HISTORY] Realtime subscription:",
+          status
+        );
+      });
+
+    return () => {
+      console.log("[HISTORY] Realtime removed");
+      void authClient.removeChannel(channel);
+    };
+  }, [
+    usuario?.id,
+    lockerMembership?.locker_id,
+    lockerMembership?.can_view_history,
+  ]);
+
   async function prepararPin() {
     const disponivel = await SecureStore.isAvailableAsync();
 
@@ -772,50 +1156,6 @@ export default function App() {
       );
     }
   }
-
-  function registrarEvento(
-    titulo: string,
-    detalhe: string,
-    origem: OrigemEvento = "usuario"
-  ) {
-    const eventoDoSistema = origem === "sistema";
-    const evento: Evento = {
-      id: Date.now() + Math.random(),
-      titulo,
-      detalhe,
-      autor: eventoDoSistema
-        ? "Sistema SmartLocker"
-        : usuario?.name ||
-          usuario?.email ||
-          "Usuário autenticado",
-      email: eventoDoSistema
-        ? null
-        : usuario?.email ?? null,
-      hora: new Date().toLocaleString("pt-BR", {
-        day: "2-digit",
-        month: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      }),
-    };
-
-    setEventos((atual) => [
-      evento,
-      ...atual,
-    ].slice(0, 20));
-  }
-
-  useEffect(() => {
-    if (!usuario) {
-      return;
-    }
-
-    registrarEvento(
-      "Sessão iniciada",
-      "Login Google confirmado"
-    );
-  }, [usuario?.email]);
 
   async function entrarComGoogle() {
     if (!supabaseConfigured || !supabase) {
@@ -902,11 +1242,6 @@ export default function App() {
   }
 
   async function sairDaConta() {
-    registrarEvento(
-      "Sessão encerrada",
-      "Logout realizado pelo usuário"
-    );
-
     setLockerMembership(null);
     setRealLocker(null);
     setLockerLoading(false);
@@ -915,6 +1250,9 @@ export default function App() {
     setCommandLoading(false);
     setCommandError(null);
     setComandoAtual(null);
+    setEventos([]);
+    setHistoryLoading(false);
+    setHistoryError(null);
     setCarregandoSessao(true);
 
     const { error } = supabase
@@ -935,114 +1273,6 @@ export default function App() {
         "A sessão local foi encerrada, mas ocorreu uma falha de comunicação."
       );
     }
-  }
-
-  /*
-    ======================================================
-    CONTADOR DA PORTA ABERTA
-    ======================================================
-  */
-
-  useEffect(() => {
-    if (!portaAberta) {
-      setSegundosAberta(0);
-      setAlertaAtivo(false);
-      return;
-    }
-
-    const abertaEm = Date.now();
-
-    setSegundosAberta(0);
-
-    const atualizarTempoAberta = () => {
-      const segundosDecorridos = Math.floor(
-        (Date.now() - abertaEm) / 1000
-      );
-
-      setSegundosAberta(segundosDecorridos);
-    };
-
-    const intervalo = setInterval(() => {
-      atualizarTempoAberta();
-    }, 250);
-
-    return () => clearInterval(intervalo);
-  }, [portaAberta]);
-
-  useEffect(() => {
-    if (
-      portaAberta &&
-      segundosAberta >= TEMPO_ALERTA &&
-      !alertaAtivo
-    ) {
-      setAlertaAtivo(true);
-
-      registrarEvento(
-        "ALERTA",
-        "Porta aberta por muito tempo",
-        "sistema"
-      );
-    }
-  }, [segundosAberta, portaAberta, alertaAtivo]);
-
-  /*
-    ======================================================
-    SE DESTRAVAR E NÃO ABRIR
-    ======================================================
-  */
-
-  useEffect(() => {
-    if (!travaDestravada) {
-      return;
-    }
-
-    if (portaAberta) {
-      return;
-    }
-
-    const timeout = setTimeout(() => {
-      setTravaDestravada(false);
-
-      registrarEvento(
-        "Cofre travado",
-        "Tempo para abertura expirou",
-        "sistema"
-      );
-    }, TEMPO_DESTRAVADO * 1000);
-
-    return () => clearTimeout(timeout);
-  }, [travaDestravada, portaAberta]);
-
-  /*
-    ======================================================
-    ABERTURA
-    ======================================================
-  */
-
-  function liberarCofre(metodo: string) {
-    if (travaDestravada) {
-      Alert.alert(
-        "SmartLocker",
-        "O cofre já está destravado."
-      );
-
-      return;
-    }
-
-    setTravaDestravada(true);
-    setUltimoAcesso(
-      `${usuario?.name || usuario?.email || "Usuário autenticado"} • ${metodo}`
-    );
-
-    registrarEvento(
-      "Acesso autorizado",
-      metodo
-    );
-
-    Alert.alert(
-      "Acesso liberado",
-      "Cofre destravado. Abra a porta."
-    );
   }
 
   /*
@@ -1089,11 +1319,6 @@ export default function App() {
         });
 
       if (!resultado.success) {
-        registrarEvento(
-          "Acesso cancelado",
-          "Biometria não confirmada"
-        );
-
         return null;
       }
 
@@ -1129,14 +1354,6 @@ export default function App() {
       );
 
       return null;
-    }
-  }
-
-  async function abrirComBiometria() {
-    const metodo = await autenticarBiometria();
-
-    if (metodo) {
-      liberarCofre(metodo);
     }
   }
 
@@ -1332,15 +1549,10 @@ export default function App() {
       setPinDigitado("");
       setModalPin(false);
 
-      liberarCofre("APP - PIN");
+      await enviarComandoOpen();
 
       return;
     }
-
-    registrarEvento(
-      "Acesso negado",
-      "PIN incorreto"
-    );
 
     setPinDigitado("");
 
@@ -1350,80 +1562,62 @@ export default function App() {
     );
   }
 
-  /*
-    ======================================================
-    SENSOR MAGNÉTICO SIMULADO
-    ======================================================
-  */
+  const ultimoHeartbeat = realLocker?.last_seen
+    ? new Date(realLocker.last_seen).getTime()
+    : Number.NaN;
+  const idadeHeartbeat = Number.isFinite(ultimoHeartbeat)
+    ? Math.max(0, relogioHeartbeat - ultimoHeartbeat)
+    : Number.POSITIVE_INFINITY;
+  const lockerOnline = Boolean(
+    realLocker?.is_online &&
+      idadeHeartbeat < LIMITE_HEARTBEAT_MS
+  );
 
-  function abrirPorta() {
-    if (!travaDestravada) {
-      registrarEvento(
-        "Tentativa bloqueada",
-        "Porta tentou abrir com trava fechada"
-      );
-
-      Alert.alert(
-        "Cofre travado",
-        "Autorize a abertura antes de abrir a porta."
-      );
-
-      return;
-    }
-
-    if (portaAberta) {
-      return;
-    }
-
-    setPortaAberta(true);
-
-    registrarEvento(
-      "Porta aberta",
-      "Sensor magnético"
-    );
-  }
-
-  function fecharPorta() {
-    if (!portaAberta) {
-      return;
-    }
-
-    setPortaAberta(false);
-
-    registrarEvento(
-      "Porta fechada",
-      "Sensor magnético"
-    );
-
-    /*
-      O servo permanece aberto até
-      a porta realmente estar fechada.
-    */
-
-    setTimeout(() => {
-      setTravaDestravada(false);
-
-      registrarEvento(
-        "Trava automática",
-        "Servo retornou para posição fechada",
-        "sistema"
-      );
-    }, 500);
-  }
-
-  /*
-    ======================================================
-    LEDS
-    ======================================================
-  */
-
-  const ledVerde =
-    !portaAberta &&
-    !travaDestravada &&
-    !alertaAtivo;
-
-  const ledVermelho =
-    portaAberta || alertaAtivo;
+  const estadoPrincipal = lockerLoading
+    ? {
+        titulo: "CONECTANDO AO SMARTLOCKER",
+        destaque: "CARREGANDO",
+        descricao: "Buscando o estado atual do dispositivo",
+        icone: "⌛",
+        cor: "#94A3B8",
+        fundo: "#111820",
+      }
+    : !realLocker || !lockerOnline
+      ? {
+          titulo: "SMARTLOCKER OFFLINE",
+          destaque: "OFFLINE",
+          descricao:
+            "Sem comunicação recente com o dispositivo",
+          icone: "◌",
+          cor: "#94A3B8",
+          fundo: "#15191E",
+        }
+      : realLocker.alarm_active
+        ? {
+            titulo: "ALERTA ATIVO",
+            destaque: "ALERTA ATIVO",
+            descricao: "Atenção necessária no SmartLocker",
+            icone: "⚠",
+            cor: "#FF5757",
+            fundo: "#241112",
+          }
+        : !realLocker.is_locked
+          ? {
+              titulo: "SMARTLOCKER DESTRAVADO",
+              destaque: "DESTRAVADO",
+              descricao: "SmartLocker destravado",
+              icone: "🔓",
+              cor: "#34D17B",
+              fundo: "#0E2117",
+            }
+          : {
+              titulo: "SMARTLOCKER TRAVADO",
+              destaque: "TRAVADO",
+              descricao: "SmartLocker protegido",
+              icone: "🔒",
+              cor: "#FF5D5D",
+              fundo: "#201314",
+            };
 
   if (carregandoSessao) {
     return (
@@ -1550,257 +1744,108 @@ export default function App() {
         >
           {abaAtiva === "inicio" && (
             <>
-        {/* CABEÇALHO */}
+              <View style={styles.header}>
+                <View>
+                  <Text style={styles.logo}>
+                    SMART
+                    <Text style={styles.logoGreen}>
+                      LOCKER
+                    </Text>
+                  </Text>
 
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.logo}>
-              SMART
-              <Text style={styles.logoGreen}>
-                LOCKER
-              </Text>
-            </Text>
+                  <Text style={styles.subtitulo}>
+                    Segurança em tempo real
+                  </Text>
+                </View>
 
-            <Text style={styles.subtitulo}>
-              Cofre inteligente
-            </Text>
-          </View>
+                <View style={styles.onlineBox}>
+                  <View
+                    style={[
+                      styles.onlineDot,
+                      {
+                        backgroundColor: lockerOnline
+                          ? "#21C768"
+                          : "#68717A",
+                      },
+                    ]}
+                  />
 
-          <View style={styles.onlineBox}>
-            <View style={styles.onlineDot} />
+                  <Text style={styles.onlineText}>
+                    {lockerOnline ? "Online" : "Offline"}
+                  </Text>
+                </View>
+              </View>
 
-            <Text style={styles.onlineText}>
-              Simulado
-            </Text>
-          </View>
-        </View>
-
-        {/* STATUS */}
-
-        <View style={styles.cardPrincipal}>
-          <Text style={styles.lock}>
-            {travaDestravada ? "🔓" : "🔒"}
-          </Text>
-
-          <Text style={styles.status}>
-            {travaDestravada
-              ? "COFRE DESTRAVADO"
-              : "COFRE SEGURO"}
-          </Text>
-
-          <Text style={styles.statusPorta}>
-            {portaAberta
-              ? "Porta aberta"
-              : "Porta fechada"}
-          </Text>
-
-          {/* LEDS */}
-
-          <View style={styles.leds}>
-            <View style={styles.ledItem}>
               <View
                 style={[
-                  styles.led,
+                  styles.cardPrincipal,
                   {
-                    backgroundColor: ledVerde
-                      ? "#22c55e"
-                      : "#18351f",
+                    backgroundColor: estadoPrincipal.fundo,
+                    borderColor: estadoPrincipal.cor,
                   },
                 ]}
-              />
+              >
+                <View style={styles.heroTopRow}>
+                  <Text style={styles.heroEyebrow}>
+                    ESTADO ATUAL
+                  </Text>
+                  <View style={styles.liveStatusBadge}>
+                    <View
+                      style={[
+                        styles.liveStatusDot,
+                        { backgroundColor: estadoPrincipal.cor },
+                      ]}
+                    />
+                    <Text style={styles.liveStatusText}>
+                      TEMPO REAL
+                    </Text>
+                  </View>
+                </View>
 
-              <Text style={styles.ledTexto}>
-                Seguro
-              </Text>
-            </View>
+                <View
+                  style={[
+                    styles.statusIconCircle,
+                    { borderColor: estadoPrincipal.cor },
+                  ]}
+                >
+                  <Text style={styles.statusIcon}>
+                    {estadoPrincipal.icone}
+                  </Text>
+                </View>
 
-            <View style={styles.ledItem}>
-              <View
-                style={[
-                  styles.led,
-                  {
-                    backgroundColor: ledVermelho
-                      ? "#ef4444"
-                      : "#451a1a",
-                  },
-                ]}
-              />
-
-              <Text style={styles.ledTexto}>
-                Alerta
-              </Text>
-            </View>
-          </View>
-
-          {/* PORTA ABERTA */}
-
-          {portaAberta && (
-            <View
-              style={[
-                styles.alertaPorta,
-                alertaAtivo &&
-                  styles.alertaPortaCritico,
-              ]}
-            >
-              <Text style={styles.alertaTitulo}>
-                🚪 PORTA ABERTA
-              </Text>
-
-              <Text style={styles.contador}>
-                {segundosAberta}s
-              </Text>
-
-              {!alertaAtivo ? (
-                <Text style={styles.alertaDescricao}>
-                  Buzzer em{" "}
-                  {Math.max(
-                    TEMPO_ALERTA -
-                      segundosAberta,
-                    0
-                  )}
-                  s
+                <Text
+                  style={[
+                    styles.statusHighlight,
+                    { color: estadoPrincipal.cor },
+                  ]}
+                >
+                  {estadoPrincipal.destaque}
                 </Text>
-              ) : (
-                <>
-                  <Text style={styles.buzzer}>
-                    🔊 BIP! BIP! BIP!
-                  </Text>
+                <Text style={styles.statusTitle}>
+                  {estadoPrincipal.titulo}
+                </Text>
+                <Text style={styles.statusDescription}>
+                  {estadoPrincipal.descricao}
+                </Text>
 
-                  <Text style={styles.alertaVermelho}>
-                    LED VERMELHO ATIVO
-                  </Text>
-                </>
-              )}
-            </View>
-          )}
-        </View>
-
-        {/* BIOMETRIA */}
-
-        <TouchableOpacity
-          style={[
-            styles.botaoAbrir,
-            travaDestravada &&
-              styles.botaoDesativado,
-          ]}
-          onPress={abrirComBiometria}
-          disabled={travaDestravada}
-        >
-          <Text style={styles.botaoIcone}>
-            🔐
-          </Text>
-
-          <View>
-            <Text style={styles.botaoTitulo}>
-              ABRIR COFRE
-            </Text>
-
-            <Text style={styles.botaoSubtitulo}>
-              Face ID ou digital
-            </Text>
-          </View>
-        </TouchableOpacity>
-
-        {/* PIN */}
-
-        <TouchableOpacity
-          style={styles.botaoPin}
-          onPress={() => setModalPin(true)}
-        >
-          <Text style={styles.botaoPinTexto}>
-            🔢 Abrir usando PIN
-          </Text>
-        </TouchableOpacity>
-
-        {/* ESTADO REAL DO SUPABASE */}
-
-        <View style={styles.card}>
-          <Text style={styles.tituloCard}>
-            SMARTLOCKER REAL
-          </Text>
-
-          <Text style={styles.lockerSourceText}>
-            Supabase • somente leitura
-          </Text>
-
-          {lockerLoading ? (
-            <View style={styles.lockerLoadingRow}>
-              <ActivityIndicator
-                size="small"
-                color="#21C768"
-              />
-              <Text style={styles.lockerLoadingText}>
-                Carregando SmartLocker...
-              </Text>
-            </View>
-          ) : lockerError ? (
-            <Text style={styles.lockerErrorText}>
-              {lockerError}
-            </Text>
-          ) : realLocker ? (
-            <>
-              <LinhaStatus
-                titulo="Nome"
-                valor={realLocker.name}
-              />
-              <LinhaStatus
-                titulo="Dispositivo"
-                valor={realLocker.device_id}
-              />
-              <LinhaStatus
-                titulo="Estado"
-                valor={
-                  realLocker.is_online
-                    ? "Online"
-                    : "Offline"
-                }
-              />
-              <LinhaStatus
-                titulo="Trava"
-                valor={
-                  realLocker.is_locked
-                    ? "Travado"
-                    : "Destravado"
-                }
-              />
-              <LinhaStatus
-                titulo="Porta"
-                valor={
-                  realLocker.door_open
-                    ? "Aberta"
-                    : "Fechada"
-                }
-              />
-              <LinhaStatus
-                titulo="Alarme"
-                valor={
-                  realLocker.alarm_active
-                    ? "Ativo"
-                    : "Normal"
-                }
-              />
-              <LinhaStatus
-                titulo="Vibração"
-                valor={
-                  realLocker.vibration_detected
-                    ? "Detectada"
-                    : "Normal"
-                }
-              />
-              <LinhaStatus
-                titulo="Buzzer"
-                valor={
-                  realLocker.buzzer_active
-                    ? "Ativo"
-                    : "Inativo"
-                }
-              />
-              <LinhaStatus
-                titulo="Última comunicação"
-                valor={formatarUltimaComunicacao(
-                  realLocker.last_seen
+                {realLocker?.vibration_detected && (
+                  <View style={styles.securityAlertRow}>
+                    <View style={styles.securityAlertDot} />
+                    <Text style={styles.securityAlertText}>
+                      Vibração/impacto detectado
+                    </Text>
+                  </View>
                 )}
-              />
+
+                {realLocker?.buzzer_active && (
+                  <View style={styles.securityAlertRow}>
+                    <View style={styles.securityAlertDot} />
+                    <Text style={styles.securityAlertText}>
+                      Buzzer de segurança ativo
+                    </Text>
+                  </View>
+                )}
+              </View>
 
               <TouchableOpacity
                 style={[
@@ -1814,124 +1859,157 @@ export default function App() {
                 accessibilityRole="button"
                 accessibilityLabel="Enviar comando de abertura para o SmartLocker real"
               >
-                {commandLoading && (
+                {commandLoading ? (
                   <ActivityIndicator
                     size="small"
                     color="#041C0D"
                   />
+                ) : (
+                  <Text style={styles.realOpenButtonIcon}>
+                    ◉
+                  </Text>
                 )}
-                <Text style={styles.realOpenButtonText}>
-                  {commandLoading
-                    ? "Enviando comando..."
-                    : "ABRIR SMARTLOCKER REAL"}
+                <View style={styles.realOpenButtonContent}>
+                  <Text style={styles.realOpenButtonText}>
+                    {commandLoading
+                      ? "ENVIANDO COMANDO..."
+                      : "ABRIR SMARTLOCKER"}
+                  </Text>
+                  <Text style={styles.realOpenButtonSubtext}>
+                    Autenticação biométrica obrigatória
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              {commandError && (
+                <View style={styles.commandFeedbackError}>
+                  <Text style={styles.commandErrorText}>
+                    {commandError}
+                  </Text>
+                </View>
+              )}
+
+              {comandoAtual && (
+                <View
+                  style={[
+                    styles.commandFeedback,
+                    comandoAtual.status === "failed" &&
+                      styles.commandFeedbackFailed,
+                  ]}
+                >
+                  <View style={styles.commandFeedbackHeader}>
+                    <Text style={styles.commandFeedbackLabel}>
+                      COMANDO OPEN
+                    </Text>
+                    <Text style={styles.commandFeedbackStatus}>
+                      {comandoAtual.status.toUpperCase()}
+                    </Text>
+                  </View>
+                  <Text style={styles.commandStatusText}>
+                    {obterFeedbackComando(comandoAtual.status)}
+                  </Text>
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={styles.botaoPin}
+                onPress={() => setModalPin(true)}
+                disabled={commandLoading}
+              >
+                <Text style={styles.botaoPinTexto}>
+                  🔢 Abrir usando PIN
                 </Text>
               </TouchableOpacity>
 
-              <Text style={styles.realOpenHint}>
-                Exige biometria e cria um comando OPEN
-                pendente.
-              </Text>
+              <View style={styles.card}>
+                <View style={styles.detailsHeader}>
+                  <View>
+                    <Text style={styles.tituloCard}>
+                      SMARTLOCKER REAL
+                    </Text>
+                    <Text style={styles.lockerSourceText}>
+                      Estado sincronizado pelo ESP32
+                    </Text>
+                  </View>
+                  <View style={styles.realtimePill}>
+                    <Text style={styles.realtimePillText}>
+                      SUPABASE
+                    </Text>
+                  </View>
+                </View>
 
-              {commandError && (
-                <Text style={styles.commandErrorText}>
-                  {commandError}
-                </Text>
-              )}
-
-              {comandoAtual && !commandError && (
-                <Text style={styles.commandStatusText}>
-                  Comando atual: OPEN • {comandoAtual.status}
-                </Text>
-              )}
-            </>
-          ) : (
-            <Text style={styles.lockerErrorText}>
-              Nenhum SmartLocker carregado.
-            </Text>
-          )}
-        </View>
-
-        {/* SIMULADOR */}
-
-        <View style={styles.card}>
-          <Text style={styles.tituloCard}>
-            SIMULAÇÃO DO SENSOR
-          </Text>
-
-          <Text style={styles.descricao}>
-            Estes botões serão removidos quando
-            conectarmos o ESP32.
-          </Text>
-
-          <View style={styles.botoesSensor}>
-            <TouchableOpacity
-              style={styles.botaoAbrirPorta}
-              onPress={abrirPorta}
-            >
-              <Text style={styles.botaoSensorTexto}>
-                🚪 Abrir porta
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.botaoFecharPorta}
-              onPress={fecharPorta}
-            >
-              <Text style={styles.botaoSensorTexto}>
-                🚪 Fechar porta
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* STATUS DETALHADO */}
-
-        <View style={styles.card}>
-          <Text style={styles.tituloCard}>
-            STATUS
-          </Text>
-
-          <LinhaStatus
-            titulo="Trava"
-            valor={
-              travaDestravada
-                ? "Destravada"
-                : "Travada"
-            }
-          />
-
-          <LinhaStatus
-            titulo="Porta"
-            valor={
-              portaAberta
-                ? "Aberta"
-                : "Fechada"
-            }
-          />
-
-          <LinhaStatus
-            titulo="LED verde"
-            valor={
-              ledVerde
-                ? "Ligado"
-                : "Desligado"
-            }
-          />
-
-          <LinhaStatus
-            titulo="LED vermelho"
-            valor={
-              ledVermelho
-                ? "Ligado"
-                : "Desligado"
-            }
-          />
-
-          <LinhaStatus
-            titulo="Último acesso"
-            valor={ultimoAcesso}
-          />
-        </View>
+                {lockerLoading ? (
+                  <View style={styles.lockerLoadingRow}>
+                    <ActivityIndicator
+                      size="small"
+                      color="#21C768"
+                    />
+                    <Text style={styles.lockerLoadingText}>
+                      Carregando SmartLocker...
+                    </Text>
+                  </View>
+                ) : lockerError ? (
+                  <Text style={styles.lockerErrorText}>
+                    {lockerError}
+                  </Text>
+                ) : realLocker ? (
+                  <>
+                    <LinhaStatus
+                      titulo="Dispositivo"
+                      valor={realLocker.name}
+                    />
+                    <LinhaStatus
+                      titulo="Status"
+                      valor={lockerOnline ? "Online" : "Offline"}
+                    />
+                    <LinhaStatus
+                      titulo="Trava"
+                      valor={
+                        realLocker.is_locked
+                          ? "Travado"
+                          : "Destravado"
+                      }
+                    />
+                    <LinhaStatus
+                      titulo="Segurança"
+                      valor={
+                        realLocker.alarm_active
+                          ? "Alerta"
+                          : "Normal"
+                      }
+                    />
+                    <LinhaStatus
+                      titulo="Vibração"
+                      valor={
+                        realLocker.vibration_detected
+                          ? "Detectada"
+                          : "Normal"
+                      }
+                    />
+                    <LinhaStatus
+                      titulo="Buzzer"
+                      valor={
+                        realLocker.buzzer_active
+                          ? "Ativo"
+                          : "Desligado"
+                      }
+                    />
+                    <LinhaStatus
+                      titulo="Última comunicação"
+                      valor={formatarUltimaComunicacao(
+                        realLocker.last_seen
+                      )}
+                    />
+                    <Text style={styles.deviceIdText}>
+                      ID do dispositivo: {realLocker.device_id}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={styles.lockerErrorText}>
+                    Nenhum SmartLocker carregado.
+                  </Text>
+                )}
+              </View>
             </>
           )}
 
@@ -1939,7 +2017,7 @@ export default function App() {
             <>
               <CabecalhoTela
                 titulo="Histórico"
-                subtitulo="Eventos identificados por usuário"
+                subtitulo="Eventos reais de segurança e acesso"
               />
 
               <View
@@ -1948,52 +2026,147 @@ export default function App() {
                   styles.cardSemMargem,
                 ]}
               >
-                <Text style={styles.tituloCard}>
-                  REGISTROS
-                </Text>
+                <View style={styles.historyHeader}>
+                  <View>
+                    <Text style={styles.tituloCard}>
+                      HISTÓRICO REAL
+                    </Text>
+                    <Text style={styles.historyCaption}>
+                      Registros permanentes do SmartLocker
+                    </Text>
+                  </View>
+                  <View style={styles.realtimePill}>
+                    <Text style={styles.realtimePillText}>
+                      REALTIME
+                    </Text>
+                  </View>
+                </View>
 
-                {eventos.length === 0 ? (
+                {historyLoading && (
+                  <View style={styles.historyLoading}>
+                    <ActivityIndicator
+                      size="small"
+                      color="#21C768"
+                    />
+                    <Text style={styles.historyLoadingText}>
+                      Carregando eventos...
+                    </Text>
+                  </View>
+                )}
+
+                {historyError && (
+                  <View style={styles.historyErrorBox}>
+                    <Text style={styles.historyErrorText}>
+                      {historyError}
+                    </Text>
+                  </View>
+                )}
+
+                {!historyLoading &&
+                !historyError &&
+                eventos.length === 0 ? (
                   <View style={styles.emptyState}>
                     <Text style={styles.emptyIcon}>◷</Text>
                     <Text style={styles.emptyTitle}>
-                      Nenhum evento ainda
+                      Nenhum evento registrado
                     </Text>
                     <Text style={styles.descricaoCentralizada}>
-                      As atividades do SmartLocker
+                      Os eventos de segurança e acesso
                       aparecerão aqui.
                     </Text>
                   </View>
-                ) : (
-                  eventos.map((evento) => (
+                ) : null}
+
+                {eventos.map((evento) => {
+                  const apresentacao =
+                    obterApresentacaoEvento(evento);
+                  const sensor = obterSensorEvento(evento);
+                  const eventoAlerta =
+                    apresentacao.variante === "alerta";
+                  const eventoFalha =
+                    apresentacao.variante === "falha";
+                  const eventoSucesso =
+                    apresentacao.variante === "sucesso";
+
+                  return (
                     <View
                       key={evento.id}
-                      style={styles.evento}
+                      style={[
+                        styles.historyEventCard,
+                        eventoAlerta &&
+                          styles.historyEventAlert,
+                        eventoFalha &&
+                          styles.historyEventFailure,
+                        eventoSucesso &&
+                          styles.historyEventSuccess,
+                      ]}
                     >
-                      <View style={styles.eventoMarcador} />
+                      <View style={styles.historyEventTop}>
+                        <View
+                          style={[
+                            styles.historyEventIcon,
+                            eventoAlerta &&
+                              styles.historyEventIconAlert,
+                            eventoFalha &&
+                              styles.historyEventIconFailure,
+                            eventoSucesso &&
+                              styles.historyEventIconSuccess,
+                          ]}
+                        >
+                          <Text
+                            style={styles.historyEventIconText}
+                          >
+                            {apresentacao.icone}
+                          </Text>
+                        </View>
 
-                      <View style={styles.eventoInfo}>
-                        <Text style={styles.eventoTitulo}>
-                          {evento.titulo}
-                        </Text>
-
-                        <Text style={styles.eventoDetalhe}>
-                          {evento.detalhe}
-                        </Text>
-
-                        <Text style={styles.eventoAutor}>
-                          {evento.autor}
-                          {evento.email
-                            ? ` • ${evento.email}`
-                            : ""}
-                        </Text>
+                        <View style={styles.historyEventInfo}>
+                          <Text
+                            style={[
+                              styles.historyEventTitle,
+                              eventoAlerta &&
+                                styles.historyEventTitleAlert,
+                            ]}
+                          >
+                            {apresentacao.titulo}
+                          </Text>
+                          <Text
+                            style={styles.historyEventSubtitle}
+                          >
+                            {apresentacao.subtitulo}
+                          </Text>
+                        </View>
                       </View>
 
-                      <Text style={styles.eventoHora}>
-                        {evento.hora}
-                      </Text>
+                      {evento.message && (
+                        <Text style={styles.historyEventMessage}>
+                          {evento.message}
+                        </Text>
+                      )}
+
+                      {sensor && (
+                        <View style={styles.historySensorBadge}>
+                          <Text style={styles.historySensorText}>
+                            Sensor: {sensor}
+                          </Text>
+                        </View>
+                      )}
+
+                      <View style={styles.historyEventFooter}>
+                        <Text style={styles.historyEventDate}>
+                          {formatarDataEvento(evento.created_at)}
+                        </Text>
+                        {evento.source && (
+                          <Text style={styles.historyEventSource}>
+                            {evento.source === "device"
+                              ? "Dispositivo"
+                              : evento.source}
+                          </Text>
+                        )}
+                      </View>
                     </View>
-                  ))
-                )}
+                  );
+                })}
               </View>
             </>
           )}
@@ -2019,10 +2192,11 @@ export default function App() {
 
                   <View style={styles.deviceHeaderText}>
                     <Text style={styles.deviceName}>
-                      SmartLocker Principal
+                      {realLocker?.name ?? "SmartLocker"}
                     </Text>
                     <Text style={styles.deviceCaption}>
-                      Unidade de demonstração
+                      {realLocker?.device_id ??
+                        "Dispositivo não carregado"}
                     </Text>
                   </View>
                 </View>
@@ -2033,9 +2207,18 @@ export default function App() {
                   </Text>
 
                   <View style={styles.simulationBadge}>
-                    <View style={styles.onlineDot} />
+                    <View
+                      style={[
+                        styles.onlineDot,
+                        {
+                          backgroundColor: lockerOnline
+                            ? "#21C768"
+                            : "#68717A",
+                        },
+                      ]}
+                    />
                     <Text style={styles.simulationText}>
-                      Modo simulação
+                      {lockerOnline ? "Online" : "Offline"}
                     </Text>
                   </View>
                 </View>
@@ -2048,11 +2231,13 @@ export default function App() {
 
                 <LinhaStatus
                   titulo="ESP32"
-                  valor="Não conectado"
+                  valor={lockerOnline ? "Conectado" : "Offline"}
                 />
                 <LinhaStatus
-                  titulo="Wi-Fi"
-                  valor="Aguardando integração"
+                  titulo="Último heartbeat"
+                  valor={formatarUltimaComunicacao(
+                    realLocker?.last_seen ?? null
+                  )}
                 />
               </View>
 
@@ -2062,18 +2247,38 @@ export default function App() {
                 </Text>
 
                 <LinhaStatus
-                  titulo="Sensor magnético"
-                  valor="Simulado"
+                  titulo="Servo / trava"
+                  valor={
+                    realLocker
+                      ? realLocker.is_locked
+                        ? "Travado"
+                        : "Destravado"
+                      : "Indisponível"
+                  }
                 />
-                <LinhaStatus titulo="Servo" valor="Simulado" />
-                <LinhaStatus titulo="Buzzer" valor="Simulado" />
                 <LinhaStatus
-                  titulo="LED verde"
-                  valor="Simulado"
+                  titulo="Sensor de vibração"
+                  valor={
+                    realLocker?.vibration_detected
+                      ? "Impacto detectado"
+                      : "Normal"
+                  }
                 />
                 <LinhaStatus
-                  titulo="LED vermelho"
-                  valor="Simulado"
+                  titulo="Buzzer"
+                  valor={
+                    realLocker?.buzzer_active
+                      ? "Ativo"
+                      : "Desligado"
+                  }
+                />
+                <LinhaStatus
+                  titulo="Alarme"
+                  valor={
+                    realLocker?.alarm_active
+                      ? "Ativo"
+                      : "Normal"
+                  }
                 />
               </View>
             </>
@@ -2141,8 +2346,8 @@ export default function App() {
                 </Text>
 
                 <LinhaStatus
-                  titulo="Alerta de porta"
-                  valor={`${TEMPO_ALERTA} segundos`}
+                  titulo="Controle de alarme"
+                  valor="Firmware ESP32"
                 />
               </View>
 
@@ -2600,169 +2805,115 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 
-  /* ======================================================
-     CARD PRINCIPAL DO COFRE
-     ====================================================== */
-
   cardPrincipal: {
     width: "100%",
-    backgroundColor: "#101316",
     borderRadius: 26,
-    paddingVertical: 30,
+    paddingVertical: 24,
     paddingHorizontal: 22,
     alignItems: "center",
     borderWidth: 1,
-    borderColor: "#20252A",
   },
 
-  lock: {
-    fontSize: 65,
-    marginBottom: 6,
-  },
-
-  status: {
-    color: "#F8FAFC",
-    fontSize: 20,
-    fontWeight: "900",
-    letterSpacing: 0.5,
-    marginTop: 4,
-  },
-
-  statusPorta: {
-    color: "#8C939A",
-    fontSize: 14,
-    marginTop: 5,
-  },
-
-  /* ======================================================
-     LEDS
-     ====================================================== */
-
-  leds: {
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
-    marginTop: 24,
-    backgroundColor: "#0B0E10",
-    borderRadius: 16,
-    paddingVertical: 12,
-    paddingHorizontal: 22,
-    borderWidth: 1,
-    borderColor: "#1B2024",
-  },
-
-  ledItem: {
+  heroTopRow: {
+    width: "100%",
     flexDirection: "row",
     alignItems: "center",
-    marginHorizontal: 16,
+    justifyContent: "space-between",
   },
 
-  led: {
-    width: 11,
-    height: 11,
-    borderRadius: 10,
-    marginRight: 7,
+  heroEyebrow: {
+    color: "#8C969F",
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 1.5,
   },
 
-  ledTexto: {
-    color: "#979DA3",
-    fontSize: 11,
-    fontWeight: "600",
-  },
-
-  /* ======================================================
-     ALERTA DA PORTA
-     ====================================================== */
-
-  alertaPorta: {
-    width: "100%",
-    marginTop: 22,
-    paddingVertical: 17,
-    paddingHorizontal: 18,
-    borderRadius: 18,
-    backgroundColor: "#251B09",
-    borderWidth: 1,
-    borderColor: "#9A6A13",
+  liveStatusBadge: {
     alignItems: "center",
-  },
-
-  alertaPortaCritico: {
-    backgroundColor: "#260D0D",
-    borderColor: "#B63838",
-  },
-
-  alertaTitulo: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "900",
-    letterSpacing: 0.4,
-  },
-
-  contador: {
-    color: "#FFFFFF",
-    fontSize: 38,
-    fontWeight: "900",
-    marginTop: 7,
-    marginBottom: 2,
-  },
-
-  alertaDescricao: {
-    color: "#E6B33C",
-    fontSize: 12,
-    fontWeight: "600",
-  },
-
-  buzzer: {
-    color: "#FF6868",
-    fontSize: 14,
-    fontWeight: "900",
-    marginTop: 3,
-  },
-
-  alertaVermelho: {
-    color: "#FF4D4D",
-    fontSize: 11,
-    fontWeight: "800",
-    marginTop: 7,
-  },
-
-  /* ======================================================
-     BOTÃO PRINCIPAL
-     ====================================================== */
-
-  botaoAbrir: {
-    width: "100%",
-    marginTop: 18,
-    minHeight: 72,
+    backgroundColor: "rgba(5, 8, 10, 0.44)",
     borderRadius: 20,
-    paddingHorizontal: 22,
-    backgroundColor: "#21C768",
     flexDirection: "row",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+
+  liveStatusDot: {
+    borderRadius: 4,
+    height: 7,
+    marginRight: 6,
+    width: 7,
+  },
+
+  liveStatusText: {
+    color: "#AAB2B9",
+    fontSize: 9,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+
+  statusIconCircle: {
     alignItems: "center",
+    backgroundColor: "rgba(5, 8, 10, 0.32)",
+    borderRadius: 44,
+    borderWidth: 1,
+    height: 82,
     justifyContent: "center",
+    marginBottom: 16,
+    marginTop: 24,
+    width: 82,
   },
 
-  botaoDesativado: {
-    backgroundColor: "#255436",
+  statusIcon: {
+    fontSize: 38,
   },
 
-  botaoIcone: {
-    fontSize: 27,
-    marginRight: 14,
-  },
-
-  botaoTitulo: {
-    color: "#041C0D",
+  statusHighlight: {
+    fontSize: 12,
     fontWeight: "900",
-    fontSize: 16,
-    letterSpacing: 0.3,
+    letterSpacing: 1.8,
   },
 
-  botaoSubtitulo: {
-    color: "#0C512A",
-    fontSize: 11,
-    marginTop: 1,
-    fontWeight: "600",
+  statusTitle: {
+    color: "#F8FAFC",
+    fontSize: 21,
+    fontWeight: "900",
+    letterSpacing: 0.2,
+    marginTop: 8,
+    textAlign: "center",
+  },
+
+  statusDescription: {
+    color: "#A1A8AE",
+    fontSize: 13,
+    lineHeight: 20,
+    marginTop: 6,
+    textAlign: "center",
+  },
+
+  securityAlertRow: {
+    alignItems: "center",
+    alignSelf: "stretch",
+    backgroundColor: "rgba(255, 87, 87, 0.1)",
+    borderRadius: 12,
+    flexDirection: "row",
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+
+  securityAlertDot: {
+    backgroundColor: "#FF5757",
+    borderRadius: 4,
+    height: 8,
+    marginRight: 10,
+    width: 8,
+  },
+
+  securityAlertText: {
+    color: "#FFB2B2",
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "700",
   },
 
   /* ======================================================
@@ -2848,12 +2999,13 @@ const styles = StyleSheet.create({
   realOpenButton: {
     alignItems: "center",
     backgroundColor: "#21C768",
-    borderRadius: 14,
+    borderRadius: 18,
     flexDirection: "row",
     justifyContent: "center",
     marginTop: 16,
-    minHeight: 50,
-    paddingHorizontal: 16,
+    minHeight: 70,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
   },
 
   realOpenButtonDisabled: {
@@ -2862,72 +3014,114 @@ const styles = StyleSheet.create({
 
   realOpenButtonText: {
     color: "#041C0D",
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "900",
-    marginLeft: 8,
+    letterSpacing: 0.3,
   },
 
-  realOpenHint: {
-    color: "#656D73",
+  realOpenButtonIcon: {
+    color: "#062713",
+    fontSize: 24,
+    marginRight: 13,
+  },
+
+  realOpenButtonContent: {
+    alignItems: "flex-start",
+    marginLeft: 10,
+  },
+
+  realOpenButtonSubtext: {
+    color: "#0A592B",
     fontSize: 10,
-    lineHeight: 16,
-    marginTop: 8,
-    textAlign: "center",
+    fontWeight: "700",
+    marginTop: 3,
   },
 
   commandErrorText: {
-    color: "#F0A84B",
-    fontSize: 11,
-    lineHeight: 17,
-    marginTop: 8,
-    textAlign: "center",
+    color: "#FFC26B",
+    fontSize: 12,
+    lineHeight: 18,
   },
 
   commandStatusText: {
-    color: "#21A85A",
-    fontSize: 11,
-    fontWeight: "700",
-    marginTop: 8,
-    textAlign: "center",
-  },
-
-  /* ======================================================
-     SIMULAÇÃO DO SENSOR
-     ====================================================== */
-
-  botoesSensor: {
-    flexDirection: "row",
-    marginTop: 15,
-  },
-
-  botaoAbrirPorta: {
-    flex: 1,
-    backgroundColor: "#351313",
-    borderWidth: 1,
-    borderColor: "#612323",
-    paddingVertical: 14,
-    paddingHorizontal: 8,
-    borderRadius: 13,
-    alignItems: "center",
-    marginRight: 5,
-  },
-
-  botaoFecharPorta: {
-    flex: 1,
-    backgroundColor: "#0E2E1C",
-    borderWidth: 1,
-    borderColor: "#175F34",
-    paddingVertical: 14,
-    paddingHorizontal: 8,
-    borderRadius: 13,
-    alignItems: "center",
-    marginLeft: 5,
-  },
-
-  botaoSensorTexto: {
-    color: "#F4F5F6",
-    fontWeight: "700",
+    color: "#D5DADE",
     fontSize: 12,
+    fontWeight: "700",
+    marginTop: 6,
+  },
+
+  commandFeedbackError: {
+    backgroundColor: "#251C0D",
+    borderColor: "#6D4D18",
+    borderRadius: 14,
+    borderWidth: 1,
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+
+  commandFeedback: {
+    backgroundColor: "#101B15",
+    borderColor: "#1E5734",
+    borderRadius: 14,
+    borderWidth: 1,
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+
+  commandFeedbackFailed: {
+    backgroundColor: "#241112",
+    borderColor: "#713033",
+  },
+
+  commandFeedbackHeader: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+
+  commandFeedbackLabel: {
+    color: "#8A949C",
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 1.2,
+  },
+
+  commandFeedbackStatus: {
+    color: "#41D47C",
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 0.8,
+  },
+
+  detailsHeader: {
+    alignItems: "flex-start",
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+
+  realtimePill: {
+    backgroundColor: "#0D2B1A",
+    borderColor: "#175A33",
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+
+  realtimePillText: {
+    color: "#45D880",
+    fontSize: 8,
+    fontWeight: "900",
+    letterSpacing: 0.8,
+  },
+
+  deviceIdText: {
+    color: "#626A71",
+    fontSize: 9,
+    lineHeight: 15,
+    marginTop: 12,
   },
 
   /* ======================================================
@@ -2960,52 +3154,169 @@ const styles = StyleSheet.create({
      HISTÓRICO
      ====================================================== */
 
-  evento: {
-    minHeight: 66,
+  historyHeader: {
+    alignItems: "flex-start",
     flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
-    borderBottomWidth: 1,
-    borderBottomColor: "#1C2125",
-    paddingVertical: 10,
+    marginBottom: 18,
   },
 
-  eventoMarcador: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    marginRight: 11,
-    backgroundColor: "#21C768",
-  },
-
-  eventoInfo: {
-    flex: 1,
-    paddingRight: 10,
-  },
-
-  eventoTitulo: {
-    color: "#ECEEEF",
-    fontSize: 12,
-    fontWeight: "700",
-  },
-
-  eventoDetalhe: {
-    color: "#676E74",
+  historyCaption: {
+    color: "#798188",
     fontSize: 11,
+    marginTop: -8,
+  },
+
+  historyLoading: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    paddingVertical: 28,
+  },
+
+  historyLoadingText: {
+    color: "#8A9299",
+    fontSize: 12,
+    marginLeft: 10,
+  },
+
+  historyErrorBox: {
+    backgroundColor: "#241B0E",
+    borderColor: "#65471A",
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+
+  historyErrorText: {
+    color: "#F0B65E",
+    fontSize: 11,
+    lineHeight: 17,
+  },
+
+  historyEventCard: {
+    backgroundColor: "#0D1013",
+    borderColor: "#242A2F",
+    borderRadius: 16,
+    borderWidth: 1,
+    marginBottom: 11,
+    padding: 15,
+  },
+
+  historyEventAlert: {
+    backgroundColor: "#241011",
+    borderColor: "#A33237",
+  },
+
+  historyEventFailure: {
+    backgroundColor: "#21170D",
+    borderColor: "#78501C",
+  },
+
+  historyEventSuccess: {
+    backgroundColor: "#0C1D13",
+    borderColor: "#1D6738",
+  },
+
+  historyEventTop: {
+    alignItems: "center",
+    flexDirection: "row",
+  },
+
+  historyEventIcon: {
+    alignItems: "center",
+    backgroundColor: "#20262B",
+    borderRadius: 12,
+    height: 40,
+    justifyContent: "center",
+    marginRight: 12,
+    width: 40,
+  },
+
+  historyEventIconAlert: {
+    backgroundColor: "#4A171A",
+  },
+
+  historyEventIconFailure: {
+    backgroundColor: "#453019",
+  },
+
+  historyEventIconSuccess: {
+    backgroundColor: "#123B22",
+  },
+
+  historyEventIconText: {
+    color: "#F4F6F7",
+    fontSize: 18,
+    fontWeight: "900",
+  },
+
+  historyEventInfo: {
+    flex: 1,
+  },
+
+  historyEventTitle: {
+    color: "#ECEFF1",
+    fontSize: 13,
+    fontWeight: "800",
+  },
+
+  historyEventTitleAlert: {
+    color: "#FF6B70",
+    letterSpacing: 0.4,
+  },
+
+  historyEventSubtitle: {
+    color: "#8C949B",
+    fontSize: 11,
+    lineHeight: 17,
     marginTop: 3,
   },
 
-  eventoAutor: {
-    color: "#21A85A",
-    fontSize: 10,
-    fontWeight: "600",
-    marginTop: 4,
+  historyEventMessage: {
+    color: "#C8CDD1",
+    fontSize: 11,
+    lineHeight: 18,
+    marginTop: 13,
   },
 
-  eventoHora: {
-    color: "#555C62",
+  historySensorBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: "rgba(255, 87, 87, 0.12)",
+    borderRadius: 10,
+    marginTop: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+
+  historySensorText: {
+    color: "#FF9A9D",
     fontSize: 10,
-    fontWeight: "500",
+    fontWeight: "700",
+  },
+
+  historyEventFooter: {
+    alignItems: "center",
+    borderTopColor: "rgba(255, 255, 255, 0.06)",
+    borderTopWidth: 1,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 13,
+    paddingTop: 10,
+  },
+
+  historyEventDate: {
+    color: "#717A81",
+    fontSize: 10,
+    fontWeight: "600",
+  },
+
+  historyEventSource: {
+    color: "#596168",
+    fontSize: 9,
+    textTransform: "uppercase",
   },
 
   emptyState: {
