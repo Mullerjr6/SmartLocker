@@ -5,10 +5,10 @@
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
     "@supabase/supabase-js": "^2.112.3",
-    "expo": "~57.0.15",
-    "expo-auth-session": "~57.0.8",
-    "expo-crypto": "~57.0.1",
-    "expo-dev-client": "~57.0.14",
+    "expo": "~57.0.16",
+    "expo-auth-session": "~57.0.9",
+    "expo-crypto": "~57.0.2",
+    "expo-dev-client": "~57.0.15",
     "expo-linking": "~57.0.7",
     "expo-local-authentication": "~57.0.2",
     "expo-secure-store": "~57.0.1",
@@ -17,6 +17,7 @@
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-native": "0.86.2",
+    "react-native-safe-area-context": "~5.7.0",
     "react-native-url-polyfill": "^4.0.0",
     "react-native-web": "^0.21.2"
   },
@@ -29,6 +30,11 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web"
+  },
+  "overrides": {
+    "metro": "0.84.5",
+    "metro-config": "0.84.5",
+    "metro-transform-worker": "0.84.5"
   },
   "private": true
 }

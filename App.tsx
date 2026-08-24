@@ -8,7 +8,6 @@ import {
   Alert,
   Modal,
   Platform,
-  SafeAreaView,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -17,6 +16,10 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+} from "react-native-safe-area-context";
 
 import { makeRedirectUri } from "expo-auth-session";
 import * as QueryParams from "expo-auth-session/build/QueryParams";
@@ -496,7 +499,7 @@ function statusComandoValido(
   );
 }
 
-export default function App() {
+function SmartLockerApp() {
   const [usuario, setUsuario] =
     useState<Usuario | null>(null);
   const [carregandoSessao, setCarregandoSessao] =
@@ -2473,13 +2476,18 @@ export default function App() {
               </Text>
             </TouchableOpacity>
 
-            <Text style={styles.pinTeste}>
-              PIN inicial: 1234
-            </Text>
           </View>
         </View>
       </Modal>
     </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <SmartLockerApp />
+    </SafeAreaProvider>
   );
 }
 
@@ -2523,15 +2531,15 @@ function LinhaStatus({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#080A0C",
+    backgroundColor: "#050708",
   },
 
   appShell: {
     flex: 1,
     width: "100%",
-    maxWidth: 620,
+    maxWidth: 680,
     alignSelf: "center",
-    backgroundColor: "#080A0C",
+    backgroundColor: "#070A0C",
   },
 
   mainScroll: {
@@ -2540,9 +2548,9 @@ const styles = StyleSheet.create({
 
   scroll: {
     width: "100%",
-    paddingHorizontal: 18,
-    paddingTop: 20,
-    paddingBottom: 24,
+    paddingHorizontal: 20,
+    paddingTop: 24,
+    paddingBottom: 34,
   },
 
   /* ======================================================
@@ -2551,18 +2559,19 @@ const styles = StyleSheet.create({
 
   loginPage: {
     flex: 1,
+    backgroundColor: "#050708",
   },
 
   loginScroll: {
     flexGrow: 1,
     justifyContent: "center",
-    paddingHorizontal: 22,
-    paddingVertical: 30,
+    paddingHorizontal: 20,
+    paddingVertical: 36,
   },
 
   loginContent: {
     width: "100%",
-    maxWidth: 500,
+    maxWidth: 460,
     alignSelf: "center",
   },
 
@@ -2574,83 +2583,115 @@ const styles = StyleSheet.create({
   },
 
   loadingText: {
-    color: "#777E84",
-    fontSize: 12,
+    color: "#8A949B",
+    fontSize: 13,
     fontWeight: "600",
     marginTop: 13,
   },
 
   loginBrand: {
     alignItems: "center",
-    marginBottom: 28,
+    marginBottom: 32,
   },
 
   loginLockCircle: {
-    width: 66,
-    height: 66,
-    borderRadius: 33,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 17,
-    backgroundColor: "#101316",
+    marginBottom: 20,
+    backgroundColor: "#0C1511",
     borderWidth: 1,
-    borderColor: "#20252A",
+    borderColor: "#1B4A30",
+    ...Platform.select({
+      web: { boxShadow: "0 8px 24px rgba(33, 199, 104, 0.16)" },
+      default: {
+        shadowColor: "#21C768",
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.16,
+        shadowRadius: 18,
+        elevation: 5,
+      },
+    }),
   },
 
   loginLock: {
-    fontSize: 31,
+    fontSize: 34,
   },
 
   loginLogo: {
-    color: "#F5F7F8",
-    fontSize: 29,
+    color: "#F7FAF8",
+    fontSize: 30,
     fontWeight: "900",
-    letterSpacing: 1.2,
+    letterSpacing: 1.5,
   },
 
   loginTagline: {
-    color: "#8B9298",
-    fontSize: 15,
-    lineHeight: 22,
+    color: "#98A29E",
+    fontSize: 14,
+    lineHeight: 21,
     textAlign: "center",
-    marginTop: 10,
+    marginTop: 11,
   },
 
   loginCard: {
     width: "100%",
-    paddingHorizontal: 24,
-    paddingVertical: 28,
-    borderRadius: 24,
-    backgroundColor: "#101316",
+    paddingHorizontal: 26,
+    paddingVertical: 30,
+    borderRadius: 28,
+    backgroundColor: "#0D1215",
     borderWidth: 1,
-    borderColor: "#20252A",
+    borderColor: "#1D2924",
+    ...Platform.select({
+      web: { boxShadow: "0 14px 38px rgba(0, 0, 0, 0.34)" },
+      default: {
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 14 },
+        shadowOpacity: 0.34,
+        shadowRadius: 26,
+        elevation: 10,
+      },
+    }),
   },
 
   loginCardTitle: {
-    color: "#F5F7F8",
-    fontSize: 21,
-    fontWeight: "800",
+    color: "#F7FAF8",
+    fontSize: 22,
+    fontWeight: "900",
     textAlign: "center",
   },
 
   loginCardText: {
-    color: "#8C939A",
+    color: "#929C99",
     fontSize: 13,
     lineHeight: 20,
     textAlign: "center",
-    marginTop: 8,
+    marginTop: 9,
   },
 
   googleButton: {
     width: "100%",
-    minHeight: 54,
+    minHeight: 58,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 23,
-    paddingHorizontal: 16,
-    borderRadius: 14,
-    backgroundColor: "#F4F6F7",
+    marginTop: 25,
+    paddingHorizontal: 18,
+    borderRadius: 17,
+    backgroundColor: "#F8FAF9",
+    borderColor: "#FFFFFF",
+    borderWidth: 1,
+    ...Platform.select({
+      web: { boxShadow: "0 7px 18px rgba(0, 0, 0, 0.22)" },
+      default: {
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 7 },
+        shadowOpacity: 0.22,
+        shadowRadius: 12,
+        elevation: 4,
+      },
+    }),
   },
 
   googleButtonDisabled: {
@@ -2658,12 +2699,12 @@ const styles = StyleSheet.create({
   },
 
   googleIconBox: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: 11,
+    marginRight: 12,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#D7DBDE",
@@ -2676,20 +2717,20 @@ const styles = StyleSheet.create({
   },
 
   googleButtonText: {
-    color: "#15191C",
+    color: "#101512",
     fontSize: 14,
-    fontWeight: "800",
+    fontWeight: "900",
   },
 
   restrictedBox: {
     flexDirection: "row",
     alignItems: "flex-start",
-    marginTop: 20,
-    padding: 15,
-    borderRadius: 14,
-    backgroundColor: "#0B0E10",
+    marginTop: 22,
+    padding: 16,
+    borderRadius: 16,
+    backgroundColor: "#090D0F",
     borderWidth: 1,
-    borderColor: "#1B2024",
+    borderColor: "#1A2520",
   },
 
   restrictedIcon: {
@@ -2702,13 +2743,13 @@ const styles = StyleSheet.create({
   },
 
   restrictedTitle: {
-    color: "#DDE1E4",
+    color: "#E5EAE7",
     fontSize: 12,
     fontWeight: "800",
   },
 
   restrictedText: {
-    color: "#747B81",
+    color: "#7F8985",
     fontSize: 11,
     lineHeight: 17,
     marginTop: 3,
@@ -2718,7 +2759,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 24,
+    marginTop: 26,
   },
 
   protectedDot: {
@@ -2736,20 +2777,21 @@ const styles = StyleSheet.create({
   },
 
   screenHeader: {
-    marginBottom: 22,
+    marginBottom: 24,
   },
 
   screenTitle: {
     color: "#F5F7F8",
-    fontSize: 25,
+    fontSize: 27,
     fontWeight: "900",
-    letterSpacing: 0.2,
+    letterSpacing: 0.1,
   },
 
   screenSubtitle: {
-    color: "#71777D",
-    fontSize: 12,
-    marginTop: 4,
+    color: "#84908B",
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 5,
   },
 
   /* ======================================================
@@ -2760,12 +2802,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 24,
+    marginBottom: 26,
   },
 
   logo: {
     color: "#F5F7F8",
-    fontSize: 25,
+    fontSize: 27,
     fontWeight: "900",
     letterSpacing: 0.5,
   },
@@ -2775,7 +2817,7 @@ const styles = StyleSheet.create({
   },
 
   subtitulo: {
-    color: "#71777D",
+    color: "#84908B",
     fontSize: 12,
     marginTop: 3,
   },
@@ -2783,12 +2825,12 @@ const styles = StyleSheet.create({
   onlineBox: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 20,
-    backgroundColor: "#111417",
+    backgroundColor: "#0D1215",
     borderWidth: 1,
-    borderColor: "#202429",
+    borderColor: "#202B26",
   },
 
   onlineDot: {
@@ -2800,18 +2842,28 @@ const styles = StyleSheet.create({
   },
 
   onlineText: {
-    color: "#A7ADB3",
+    color: "#B0BAB6",
     fontSize: 11,
     fontWeight: "600",
   },
 
   cardPrincipal: {
     width: "100%",
-    borderRadius: 26,
-    paddingVertical: 24,
-    paddingHorizontal: 22,
+    borderRadius: 30,
+    paddingVertical: 28,
+    paddingHorizontal: 24,
     alignItems: "center",
     borderWidth: 1,
+    ...Platform.select({
+      web: { boxShadow: "0 14px 34px rgba(0, 0, 0, 0.3)" },
+      default: {
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 14 },
+        shadowOpacity: 0.3,
+        shadowRadius: 24,
+        elevation: 9,
+      },
+    }),
   },
 
   heroTopRow: {
@@ -2822,7 +2874,7 @@ const styles = StyleSheet.create({
   },
 
   heroEyebrow: {
-    color: "#8C969F",
+    color: "#9AA49F",
     fontSize: 10,
     fontWeight: "900",
     letterSpacing: 1.5,
@@ -2830,11 +2882,11 @@ const styles = StyleSheet.create({
 
   liveStatusBadge: {
     alignItems: "center",
-    backgroundColor: "rgba(5, 8, 10, 0.44)",
+    backgroundColor: "rgba(3, 7, 5, 0.52)",
     borderRadius: 20,
     flexDirection: "row",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
   },
 
   liveStatusDot: {
@@ -2853,18 +2905,18 @@ const styles = StyleSheet.create({
 
   statusIconCircle: {
     alignItems: "center",
-    backgroundColor: "rgba(5, 8, 10, 0.32)",
-    borderRadius: 44,
+    backgroundColor: "rgba(3, 7, 5, 0.42)",
+    borderRadius: 48,
     borderWidth: 1,
-    height: 82,
+    height: 88,
     justifyContent: "center",
-    marginBottom: 16,
-    marginTop: 24,
-    width: 82,
+    marginBottom: 18,
+    marginTop: 26,
+    width: 88,
   },
 
   statusIcon: {
-    fontSize: 38,
+    fontSize: 40,
   },
 
   statusHighlight: {
@@ -2875,18 +2927,18 @@ const styles = StyleSheet.create({
 
   statusTitle: {
     color: "#F8FAFC",
-    fontSize: 21,
+    fontSize: 22,
     fontWeight: "900",
     letterSpacing: 0.2,
-    marginTop: 8,
+    marginTop: 9,
     textAlign: "center",
   },
 
   statusDescription: {
-    color: "#A1A8AE",
+    color: "#AAB3AF",
     fontSize: 13,
     lineHeight: 20,
-    marginTop: 6,
+    marginTop: 7,
     textAlign: "center",
   },
 
@@ -2894,11 +2946,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     alignSelf: "stretch",
     backgroundColor: "rgba(255, 87, 87, 0.1)",
-    borderRadius: 12,
+    borderRadius: 14,
     flexDirection: "row",
-    marginTop: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    marginTop: 12,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
   },
 
   securityAlertDot: {
@@ -2922,18 +2974,19 @@ const styles = StyleSheet.create({
 
   botaoPin: {
     width: "100%",
-    marginTop: 10,
+    marginTop: 12,
+    minHeight: 54,
     paddingVertical: 16,
     paddingHorizontal: 18,
-    borderRadius: 16,
+    borderRadius: 18,
     alignItems: "center",
-    backgroundColor: "#111417",
+    backgroundColor: "#0D1215",
     borderWidth: 1,
-    borderColor: "#252B30",
+    borderColor: "#243029",
   },
 
   botaoPinTexto: {
-    color: "#E8EAEC",
+    color: "#EBF0ED",
     fontWeight: "700",
     fontSize: 13,
   },
@@ -2944,12 +2997,22 @@ const styles = StyleSheet.create({
 
   card: {
     width: "100%",
-    backgroundColor: "#101316",
-    borderRadius: 20,
-    padding: 18,
-    marginTop: 16,
+    backgroundColor: "#0D1215",
+    borderRadius: 23,
+    padding: 20,
+    marginTop: 18,
     borderWidth: 1,
-    borderColor: "#20252A",
+    borderColor: "#1C2722",
+    ...Platform.select({
+      web: { boxShadow: "0 8px 22px rgba(0, 0, 0, 0.2)" },
+      default: {
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.2,
+        shadowRadius: 16,
+        elevation: 4,
+      },
+    }),
   },
 
   cardSemMargem: {
@@ -2957,21 +3020,21 @@ const styles = StyleSheet.create({
   },
 
   tituloCard: {
-    color: "#727980",
+    color: "#84908B",
     fontSize: 10,
     fontWeight: "900",
     letterSpacing: 1.6,
-    marginBottom: 13,
+    marginBottom: 14,
   },
 
   descricao: {
-    color: "#777E84",
+    color: "#87918D",
     fontSize: 12,
     lineHeight: 19,
   },
 
   lockerSourceText: {
-    color: "#21A85A",
+    color: "#42D47E",
     fontSize: 11,
     fontWeight: "700",
     marginBottom: 8,
@@ -2998,29 +3061,43 @@ const styles = StyleSheet.create({
 
   realOpenButton: {
     alignItems: "center",
-    backgroundColor: "#21C768",
-    borderRadius: 18,
+    backgroundColor: "#2DD477",
+    borderRadius: 20,
     flexDirection: "row",
     justifyContent: "center",
-    marginTop: 16,
-    minHeight: 70,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
+    marginTop: 18,
+    minHeight: 72,
+    paddingHorizontal: 22,
+    paddingVertical: 13,
+    ...Platform.select({
+      web: { boxShadow: "0 9px 22px rgba(33, 199, 104, 0.23)" },
+      default: {
+        shadowColor: "#21C768",
+        shadowOffset: { width: 0, height: 9 },
+        shadowOpacity: 0.23,
+        shadowRadius: 16,
+        elevation: 6,
+      },
+    }),
   },
 
   realOpenButtonDisabled: {
     backgroundColor: "#4B765A",
+    ...Platform.select({
+      web: { boxShadow: "none" },
+      default: { shadowOpacity: 0, elevation: 0 },
+    }),
   },
 
   realOpenButtonText: {
-    color: "#041C0D",
+    color: "#031D0B",
     fontSize: 14,
     fontWeight: "900",
     letterSpacing: 0.3,
   },
 
   realOpenButtonIcon: {
-    color: "#062713",
+    color: "#052410",
     fontSize: 24,
     marginRight: 13,
   },
@@ -3031,7 +3108,7 @@ const styles = StyleSheet.create({
   },
 
   realOpenButtonSubtext: {
-    color: "#0A592B",
+    color: "#0A5128",
     fontSize: 10,
     fontWeight: "700",
     marginTop: 3,
@@ -3053,21 +3130,21 @@ const styles = StyleSheet.create({
   commandFeedbackError: {
     backgroundColor: "#251C0D",
     borderColor: "#6D4D18",
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    marginTop: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    marginTop: 12,
+    paddingHorizontal: 15,
+    paddingVertical: 13,
   },
 
   commandFeedback: {
     backgroundColor: "#101B15",
     borderColor: "#1E5734",
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    marginTop: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    marginTop: 12,
+    paddingHorizontal: 15,
+    paddingVertical: 13,
   },
 
   commandFeedbackFailed: {
@@ -3104,10 +3181,10 @@ const styles = StyleSheet.create({
   realtimePill: {
     backgroundColor: "#0D2B1A",
     borderColor: "#175A33",
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
 
   realtimePillText: {
@@ -3129,21 +3206,21 @@ const styles = StyleSheet.create({
      ====================================================== */
 
   linhaStatus: {
-    minHeight: 46,
+    minHeight: 50,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     borderBottomWidth: 1,
-    borderBottomColor: "#1D2226",
+    borderBottomColor: "#1B2521",
   },
 
   statusLabel: {
-    color: "#858C92",
+    color: "#929C98",
     fontSize: 12,
   },
 
   statusValue: {
-    color: "#F1F3F4",
+    color: "#F4F7F5",
     fontSize: 12,
     fontWeight: "700",
     maxWidth: "60%",
@@ -3158,11 +3235,11 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     flexDirection: "row",
     justifyContent: "space-between",
-    marginBottom: 18,
+    marginBottom: 20,
   },
 
   historyCaption: {
-    color: "#798188",
+    color: "#89938F",
     fontSize: 11,
     marginTop: -8,
   },
@@ -3183,7 +3260,7 @@ const styles = StyleSheet.create({
   historyErrorBox: {
     backgroundColor: "#241B0E",
     borderColor: "#65471A",
-    borderRadius: 12,
+    borderRadius: 15,
     borderWidth: 1,
     marginBottom: 12,
     paddingHorizontal: 13,
@@ -3197,27 +3274,37 @@ const styles = StyleSheet.create({
   },
 
   historyEventCard: {
-    backgroundColor: "#0D1013",
-    borderColor: "#242A2F",
-    borderRadius: 16,
+    backgroundColor: "#090D0F",
+    borderColor: "#202B26",
+    borderRadius: 19,
     borderWidth: 1,
-    marginBottom: 11,
-    padding: 15,
+    marginBottom: 13,
+    padding: 17,
+    ...Platform.select({
+      web: { boxShadow: "0 6px 16px rgba(0, 0, 0, 0.18)" },
+      default: {
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.18,
+        shadowRadius: 12,
+        elevation: 3,
+      },
+    }),
   },
 
   historyEventAlert: {
-    backgroundColor: "#241011",
-    borderColor: "#A33237",
+    backgroundColor: "#251012",
+    borderColor: "#B83B42",
   },
 
   historyEventFailure: {
-    backgroundColor: "#21170D",
-    borderColor: "#78501C",
+    backgroundColor: "#21160C",
+    borderColor: "#8A5B20",
   },
 
   historyEventSuccess: {
-    backgroundColor: "#0C1D13",
-    borderColor: "#1D6738",
+    backgroundColor: "#0B1D12",
+    borderColor: "#227A42",
   },
 
   historyEventTop: {
@@ -3228,11 +3315,11 @@ const styles = StyleSheet.create({
   historyEventIcon: {
     alignItems: "center",
     backgroundColor: "#20262B",
-    borderRadius: 12,
-    height: 40,
+    borderRadius: 14,
+    height: 44,
     justifyContent: "center",
-    marginRight: 12,
-    width: 40,
+    marginRight: 13,
+    width: 44,
   },
 
   historyEventIconAlert: {
@@ -3259,7 +3346,7 @@ const styles = StyleSheet.create({
 
   historyEventTitle: {
     color: "#ECEFF1",
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: "800",
   },
 
@@ -3269,17 +3356,17 @@ const styles = StyleSheet.create({
   },
 
   historyEventSubtitle: {
-    color: "#8C949B",
+    color: "#9AA39F",
     fontSize: 11,
     lineHeight: 17,
     marginTop: 3,
   },
 
   historyEventMessage: {
-    color: "#C8CDD1",
-    fontSize: 11,
-    lineHeight: 18,
-    marginTop: 13,
+    color: "#D2D8D4",
+    fontSize: 12,
+    lineHeight: 19,
+    marginTop: 14,
   },
 
   historySensorBadge: {
@@ -3322,23 +3409,23 @@ const styles = StyleSheet.create({
   emptyState: {
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingVertical: 34,
+    paddingVertical: 40,
   },
 
   emptyIcon: {
-    color: "#3E464C",
-    fontSize: 36,
+    color: "#4B5751",
+    fontSize: 38,
     marginBottom: 12,
   },
 
   emptyTitle: {
-    color: "#D9DDE0",
-    fontSize: 14,
+    color: "#E2E8E4",
+    fontSize: 15,
     fontWeight: "800",
   },
 
   descricaoCentralizada: {
-    color: "#777E84",
+    color: "#87918D",
     fontSize: 12,
     lineHeight: 19,
     textAlign: "center",
@@ -3350,7 +3437,7 @@ const styles = StyleSheet.create({
      ====================================================== */
 
   deviceCard: {
-    padding: 20,
+    padding: 22,
   },
 
   deviceHeader: {
@@ -3359,13 +3446,13 @@ const styles = StyleSheet.create({
   },
 
   deviceIconBox: {
-    width: 48,
-    height: 48,
-    borderRadius: 15,
+    width: 52,
+    height: 52,
+    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: 13,
-    backgroundColor: "#0D2B19",
+    marginRight: 14,
+    backgroundColor: "#0C2D1A",
     borderWidth: 1,
     borderColor: "#175F34",
   },
@@ -3382,12 +3469,12 @@ const styles = StyleSheet.create({
 
   deviceName: {
     color: "#F0F2F3",
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: "800",
   },
 
   deviceCaption: {
-    color: "#6F767C",
+    color: "#828C87",
     fontSize: 11,
     marginTop: 3,
   },
@@ -3396,10 +3483,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginTop: 19,
-    paddingTop: 17,
+    marginTop: 21,
+    paddingTop: 19,
     borderTopWidth: 1,
-    borderTopColor: "#1D2226",
+    borderTopColor: "#1B2521",
   },
 
   simulationBadge: {
@@ -3407,7 +3494,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 14,
+    borderRadius: 16,
     backgroundColor: "#0D2718",
   },
 
@@ -3420,16 +3507,16 @@ const styles = StyleSheet.create({
   accountRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 4,
+    paddingVertical: 6,
   },
 
   avatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: 13,
+    marginRight: 14,
     backgroundColor: "#123420",
     borderWidth: 1,
     borderColor: "#1B6A3A",
@@ -3447,12 +3534,12 @@ const styles = StyleSheet.create({
 
   accountName: {
     color: "#F0F2F3",
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "800",
   },
 
   accountEmail: {
-    color: "#747B81",
+    color: "#848E89",
     fontSize: 11,
     marginTop: 4,
   },
@@ -3479,13 +3566,13 @@ const styles = StyleSheet.create({
 
   logoutButton: {
     width: "100%",
-    minHeight: 48,
+    minHeight: 52,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 13,
-    backgroundColor: "#261111",
+    borderRadius: 16,
+    backgroundColor: "#251012",
     borderWidth: 1,
-    borderColor: "#5E2525",
+    borderColor: "#713136",
   },
 
   logoutButtonText: {
@@ -3499,15 +3586,27 @@ const styles = StyleSheet.create({
      ====================================================== */
 
   tabBar: {
-    width: "100%",
-    minHeight: 69,
+    minHeight: 72,
     flexDirection: "row",
     alignItems: "stretch",
+    marginHorizontal: 12,
+    marginBottom: 10,
     paddingHorizontal: 8,
-    paddingVertical: 7,
-    backgroundColor: "#0D1012",
-    borderTopWidth: 1,
-    borderTopColor: "#20252A",
+    paddingVertical: 8,
+    backgroundColor: "#0C1113",
+    borderWidth: 1,
+    borderColor: "#202C26",
+    borderRadius: 22,
+    ...Platform.select({
+      web: { boxShadow: "0 10px 28px rgba(0, 0, 0, 0.34)" },
+      default: {
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.34,
+        shadowRadius: 20,
+        elevation: 10,
+      },
+    }),
   },
 
   tabButton: {
@@ -3515,17 +3614,17 @@ const styles = StyleSheet.create({
     minWidth: 0,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 13,
+    borderRadius: 16,
     paddingHorizontal: 2,
   },
 
   tabButtonActive: {
-    backgroundColor: "#11271A",
+    backgroundColor: "#10291A",
   },
 
   tabIcon: {
-    color: "#656D73",
-    fontSize: 20,
+    color: "#6F7974",
+    fontSize: 21,
     fontWeight: "700",
     lineHeight: 22,
   },
@@ -3535,7 +3634,7 @@ const styles = StyleSheet.create({
   },
 
   tabLabel: {
-    color: "#656D73",
+    color: "#737D78",
     fontSize: 9,
     fontWeight: "700",
     marginTop: 3,
@@ -3553,20 +3652,30 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "rgba(0,0,0,0.82)",
+    backgroundColor: "rgba(1, 4, 3, 0.88)",
     padding: 22,
   },
 
   modal: {
     width: "100%",
     maxWidth: 390,
-    backgroundColor: "#111417",
-    borderRadius: 25,
-    paddingHorizontal: 24,
-    paddingVertical: 28,
+    backgroundColor: "#0D1215",
+    borderRadius: 28,
+    paddingHorizontal: 26,
+    paddingVertical: 30,
     alignItems: "center",
     borderWidth: 1,
-    borderColor: "#292F34",
+    borderColor: "#26332C",
+    ...Platform.select({
+      web: { boxShadow: "0 18px 44px rgba(0, 0, 0, 0.5)" },
+      default: {
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 18 },
+        shadowOpacity: 0.5,
+        shadowRadius: 30,
+        elevation: 14,
+      },
+    }),
   },
 
   modalIcone: {
@@ -3588,12 +3697,12 @@ const styles = StyleSheet.create({
 
   input: {
     width: "100%",
-    marginTop: 24,
-    height: 62,
-    backgroundColor: "#080A0C",
+    marginTop: 25,
+    height: 64,
+    backgroundColor: "#06090A",
     borderWidth: 1,
-    borderColor: "#2B3136",
-    borderRadius: 15,
+    borderColor: "#2B3B32",
+    borderRadius: 17,
     color: "#FFFFFF",
     fontSize: 26,
     letterSpacing: 12,
@@ -3604,10 +3713,21 @@ const styles = StyleSheet.create({
   confirmar: {
     width: "100%",
     marginTop: 15,
+    minHeight: 52,
     paddingVertical: 15,
-    borderRadius: 14,
+    borderRadius: 16,
     alignItems: "center",
-    backgroundColor: "#21C768",
+    backgroundColor: "#2DD477",
+    ...Platform.select({
+      web: { boxShadow: "0 7px 18px rgba(33, 199, 104, 0.2)" },
+      default: {
+        shadowColor: "#21C768",
+        shadowOffset: { width: 0, height: 7 },
+        shadowOpacity: 0.2,
+        shadowRadius: 12,
+        elevation: 5,
+      },
+    }),
   },
 
   confirmarTexto: {
@@ -3623,9 +3743,4 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
 
-  pinTeste: {
-    color: "#454B50",
-    fontSize: 10,
-    marginTop: 18,
-  },
 });
