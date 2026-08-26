@@ -98,9 +98,13 @@ type LockerCommandStatus =
   | "completed"
   | "failed";
 
+type LockerCommand = "OPEN" | "LOCK";
+
 type LockerCommandResumo = {
   id: string;
+  command: LockerCommand;
   status: LockerCommandStatus;
+  error_message?: string | null;
 };
 
 const PIN_PADRAO = "1234";
@@ -423,6 +427,10 @@ function obterSensorEvento(evento: LockerEvent) {
 }
 
 function obterApresentacaoEvento(evento: LockerEvent) {
+  const origem = evento.source
+    ? formatarOrigemEvento(evento.source)
+    : "SmartLocker";
+
   switch (evento.event_type) {
     case "VIBRATION_ALERT":
       return {
@@ -433,15 +441,29 @@ function obterApresentacaoEvento(evento: LockerEvent) {
       };
     case "OPEN_COMPLETED":
       return {
-        titulo: "SmartLocker destravado",
-        subtitulo: "Comando executado com sucesso",
+        titulo: "Cofre destravado",
+        subtitulo: `OPEN • ${origem} • Concluído`,
         icone: "✓",
         variante: "sucesso" as const,
       };
     case "OPEN_FAILED":
       return {
         titulo: "Falha ao destravar",
-        subtitulo: "Não foi possível executar o comando",
+        subtitulo: `OPEN • ${origem} • Falhou`,
+        icone: "!",
+        variante: "falha" as const,
+      };
+    case "LOCK_COMPLETED":
+      return {
+        titulo: "Cofre travado",
+        subtitulo: `LOCK • ${origem} • Concluído`,
+        icone: "✓",
+        variante: "sucesso" as const,
+      };
+    case "LOCK_FAILED":
+      return {
+        titulo: "Falha ao trancar",
+        subtitulo: `LOCK • ${origem} • Falhou`,
         icone: "!",
         variante: "falha" as const,
       };
@@ -474,17 +496,42 @@ function lockerEventValido(
 }
 
 function obterFeedbackComando(
+  command: LockerCommand,
   status: LockerCommandStatus
 ) {
   switch (status) {
     case "pending":
-      return "Aguardando SmartLocker";
+      return command === "OPEN"
+        ? "Aguardando o SmartLocker destravar"
+        : "Aguardando o SmartLocker trancar";
     case "processing":
-      return "SmartLocker executando comando";
+      return command === "OPEN"
+        ? "SmartLocker executando a abertura"
+        : "SmartLocker executando o fechamento";
     case "completed":
-      return "SmartLocker destravado";
+      return "Comando concluído; sincronizando estado real";
     case "failed":
-      return "Não foi possível executar o comando";
+      return command === "OPEN"
+        ? "Não foi possível abrir o SmartLocker"
+        : "Não foi possível trancar o SmartLocker";
+  }
+}
+
+function comandoLockerValido(
+  command: unknown
+): command is LockerCommand {
+  return command === "OPEN" || command === "LOCK";
+}
+
+function formatarOrigemEvento(origem: string) {
+  switch (origem.toLowerCase()) {
+    case "app":
+      return "Aplicativo";
+    case "device":
+    case "esp32":
+      return "Dispositivo";
+    default:
+      return origem;
   }
 }
 
@@ -888,10 +935,70 @@ function SmartLockerApp() {
   }, [usuario?.id, realLocker?.id]);
 
   useEffect(() => {
+    let ativo = true;
+    const lockerId = lockerMembership?.locker_id;
+
+    if (!supabase || !usuario || !lockerId) {
+      return () => {
+        ativo = false;
+      };
+    }
+
+    const authClient = supabase;
+
+    async function carregarComandoAtivo() {
+      console.log("[COMMAND] Loading active command");
+
+      const { data, error } = await authClient
+        .from("locker_commands")
+        .select("id, command, status")
+        .eq("locker_id", lockerId)
+        .in("command", ["OPEN", "LOCK"])
+        .in("status", ["pending", "processing"])
+        .limit(1)
+        .maybeSingle<LockerCommandResumo>();
+
+      if (!ativo) {
+        return;
+      }
+
+      if (error) {
+        console.log("[COMMAND] Active command load error:", {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+        });
+        return;
+      }
+
+      if (data) {
+        console.log("[COMMAND] Active command loaded:", {
+          id: data.id,
+          command: data.command,
+          status: data.status,
+        });
+        setComandoAtual(data);
+      }
+    }
+
+    void carregarComandoAtivo();
+
+    return () => {
+      ativo = false;
+    };
+  }, [usuario?.id, lockerMembership?.locker_id]);
+
+  useEffect(() => {
     const lockerId = lockerMembership?.locker_id;
     const commandId = comandoAtual?.id;
+    const commandType = comandoAtual?.command;
 
-    if (!supabase || !lockerId || !commandId) {
+    if (
+      !supabase ||
+      !lockerId ||
+      !commandId ||
+      !commandType
+    ) {
       return;
     }
 
@@ -909,7 +1016,9 @@ function SmartLockerApp() {
         (payload) => {
           const command = payload.new as {
             id?: unknown;
+            command?: unknown;
             status?: unknown;
+            error_message?: unknown;
           };
 
           if (
@@ -923,11 +1032,33 @@ function SmartLockerApp() {
             "[COMMAND] Realtime status:",
             command.status
           );
+          const errorMessage =
+            typeof command.error_message === "string"
+              ? command.error_message
+              : null;
           setComandoAtual({
             id: commandId,
+            command: comandoLockerValido(command.command)
+              ? command.command
+              : commandType,
             status: command.status,
+            error_message: errorMessage,
           });
-          setCommandError(null);
+
+          if (command.status === "failed") {
+            console.log("[COMMAND] Command failed:", {
+              id: commandId,
+              command: commandType,
+              errorMessage,
+            });
+            setCommandError(
+              commandType === "OPEN"
+                ? "Não foi possível abrir o SmartLocker."
+                : "Não foi possível trancar o SmartLocker."
+            );
+          } else {
+            setCommandError(null);
+          }
         }
       )
       .subscribe((status) => {
@@ -941,7 +1072,11 @@ function SmartLockerApp() {
       console.log("[COMMAND] Realtime removed");
       void authClient.removeChannel(channel);
     };
-  }, [lockerMembership?.locker_id, comandoAtual?.id]);
+  }, [
+    lockerMembership?.locker_id,
+    comandoAtual?.id,
+    comandoAtual?.command,
+  ]);
 
   useEffect(() => {
     let ativo = true;
@@ -1360,12 +1495,14 @@ function SmartLockerApp() {
     }
   }
 
-  async function enviarComandoOpen() {
+  async function enviarComandoLocker(
+    command: LockerCommand
+  ) {
     if (commandSendingRef.current) {
       return;
     }
 
-    console.log("[COMMAND] Preparing OPEN");
+    console.log(`[COMMAND] Preparing ${command}`);
     setCommandError(null);
 
     if (!supabase || !lockerMembership || !realLocker) {
@@ -1376,7 +1513,7 @@ function SmartLockerApp() {
       return;
     }
 
-    if (!lockerMembership.can_open) {
+    if (command === "OPEN" && !lockerMembership.can_open) {
       const mensagem =
         "Você não possui permissão para abrir este SmartLocker.";
       setCommandError(mensagem);
@@ -1392,14 +1529,38 @@ function SmartLockerApp() {
       return;
     }
 
+    if (!lockerOnline) {
+      const mensagem =
+        "O SmartLocker está offline. Aguarde a conexão do dispositivo.";
+      setCommandError(mensagem);
+      Alert.alert("SmartLocker offline", mensagem);
+      return;
+    }
+
+    if (command === "OPEN" && !realLocker.is_locked) {
+      const mensagem = "O SmartLocker já está destravado.";
+      setCommandError(mensagem);
+      Alert.alert("SmartLocker destravado", mensagem);
+      return;
+    }
+
+    if (command === "LOCK" && realLocker.is_locked) {
+      const mensagem = "O SmartLocker já está travado.";
+      setCommandError(mensagem);
+      Alert.alert("SmartLocker travado", mensagem);
+      return;
+    }
+
     commandSendingRef.current = true;
     setCommandLoading(true);
 
     try {
-      const metodo = await autenticarBiometria();
+      if (command === "OPEN") {
+        const metodo = await autenticarBiometria();
 
-      if (!metodo) {
-        return;
+        if (!metodo) {
+          return;
+        }
       }
 
       const {
@@ -1435,9 +1596,9 @@ function SmartLockerApp() {
         error: activeCommandError,
       } = await supabase
         .from("locker_commands")
-        .select("id, status")
+        .select("id, command, status")
         .eq("locker_id", lockerMembership.locker_id)
-        .eq("command", "OPEN")
+        .in("command", ["OPEN", "LOCK"])
         .in("status", ["pending", "processing"])
         .limit(1)
         .maybeSingle<LockerCommandResumo>();
@@ -1452,7 +1613,7 @@ function SmartLockerApp() {
           }
         );
         const mensagem =
-          "Não foi possível verificar os comandos de abertura.";
+          "Não foi possível verificar os comandos em andamento.";
         setCommandError(mensagem);
         Alert.alert("Erro ao enviar comando", mensagem);
         return;
@@ -1460,14 +1621,15 @@ function SmartLockerApp() {
 
       if (comandoAtivo) {
         setComandoAtual(comandoAtivo);
-        const mensagem =
-          "Já existe um comando de abertura em andamento.";
+        const mensagem = comandoAtivo.command === "OPEN"
+          ? "Já existe um comando de abertura em andamento."
+          : "Já existe um comando de fechamento em andamento.";
         setCommandError(mensagem);
-        Alert.alert("Abertura em andamento", mensagem);
+        Alert.alert("Comando em andamento", mensagem);
         return;
       }
 
-      console.log("[COMMAND] Sending OPEN");
+      console.log(`[COMMAND] Sending ${command}`);
 
       const { data: comandoCriado, error: insertError } =
         await supabase
@@ -1475,21 +1637,22 @@ function SmartLockerApp() {
           .insert({
             locker_id: lockerMembership.locker_id,
             requested_by: session.user.id,
-            command: "OPEN",
+            command,
             status: "pending",
             source: "app",
           })
-          .select("id, status")
+          .select("id, command, status")
           .single<LockerCommandResumo>();
 
       if (insertError) {
-        console.log("[COMMAND] OPEN error:", {
+        console.log(`[COMMAND] ${command} error:`, {
           code: insertError.code,
           message: insertError.message,
           details: insertError.details,
         });
-        const mensagem =
-          "Não foi possível enviar o comando de abertura.";
+        const mensagem = command === "OPEN"
+          ? "Não foi possível enviar o comando de abertura."
+          : "Não foi possível enviar o comando para trancar.";
         setCommandError(mensagem);
         Alert.alert("Erro ao enviar comando", mensagem);
         return;
@@ -1498,7 +1661,7 @@ function SmartLockerApp() {
       setComandoAtual(comandoCriado);
       setCommandError(null);
 
-      console.log("[COMMAND] OPEN created");
+      console.log(`[COMMAND] ${command} created`);
       console.log(
         "[COMMAND] Command ID:",
         comandoCriado.id
@@ -1510,7 +1673,9 @@ function SmartLockerApp() {
 
       Alert.alert(
         "Comando enviado",
-        "Comando de abertura enviado."
+        command === "OPEN"
+          ? "Comando de abertura enviado."
+          : "Comando para trancar enviado."
       );
     } catch (erro) {
       console.log("[COMMAND] Unexpected error:", {
@@ -1519,8 +1684,9 @@ function SmartLockerApp() {
             ? erro.message
             : "Erro desconhecido",
       });
-      const mensagem =
-        "Não foi possível enviar o comando de abertura.";
+      const mensagem = command === "OPEN"
+        ? "Não foi possível enviar o comando de abertura."
+        : "Não foi possível enviar o comando para trancar.";
       setCommandError(mensagem);
       Alert.alert("Erro ao enviar comando", mensagem);
     } finally {
@@ -1552,7 +1718,7 @@ function SmartLockerApp() {
       setPinDigitado("");
       setModalPin(false);
 
-      await enviarComandoOpen();
+      await enviarComandoLocker("OPEN");
 
       return;
     }
@@ -1621,6 +1787,34 @@ function SmartLockerApp() {
               cor: "#FF5D5D",
               fundo: "#201314",
             };
+
+  const comandoEmAndamento = Boolean(
+    comandoAtual &&
+      (comandoAtual.status === "pending" ||
+        comandoAtual.status === "processing")
+  );
+  const aguardandoEstadoReal = Boolean(
+    comandoAtual?.status === "completed" &&
+      ((comandoAtual.command === "OPEN" &&
+        realLocker?.is_locked !== false) ||
+        (comandoAtual.command === "LOCK" &&
+          realLocker?.is_locked !== true))
+  );
+  const comandoPrincipal: LockerCommand =
+    realLocker?.is_locked === false ? "LOCK" : "OPEN";
+  const comandoVisual =
+    comandoEmAndamento || aguardandoEstadoReal
+      ? comandoAtual?.command ?? comandoPrincipal
+      : comandoPrincipal;
+  const comandoVisualEmProgresso =
+    commandLoading ||
+    comandoEmAndamento ||
+    aguardandoEstadoReal;
+  const botaoComandoDesabilitado =
+    lockerLoading ||
+    !realLocker ||
+    !lockerOnline ||
+    comandoVisualEmProgresso;
 
   if (carregandoSessao) {
     return (
@@ -1853,33 +2047,49 @@ function SmartLockerApp() {
               <TouchableOpacity
                 style={[
                   styles.realOpenButton,
-                  commandLoading &&
+                  comandoPrincipal === "LOCK" &&
+                    styles.realLockButton,
+                  botaoComandoDesabilitado &&
                     styles.realOpenButtonDisabled,
                 ]}
-                onPress={enviarComandoOpen}
-                disabled={commandLoading}
+                onPress={() =>
+                  void enviarComandoLocker(comandoPrincipal)
+                }
+                disabled={botaoComandoDesabilitado}
                 activeOpacity={0.84}
                 accessibilityRole="button"
-                accessibilityLabel="Enviar comando de abertura para o SmartLocker real"
+                accessibilityLabel={
+                  comandoPrincipal === "OPEN"
+                    ? "Enviar comando de abertura para o SmartLocker real"
+                    : "Enviar comando para trancar o SmartLocker real"
+                }
               >
-                {commandLoading ? (
+                {comandoVisualEmProgresso ? (
                   <ActivityIndicator
                     size="small"
                     color="#041C0D"
                   />
                 ) : (
                   <Text style={styles.realOpenButtonIcon}>
-                    ◉
+                    {comandoPrincipal === "OPEN" ? "🔓" : "🔒"}
                   </Text>
                 )}
                 <View style={styles.realOpenButtonContent}>
                   <Text style={styles.realOpenButtonText}>
-                    {commandLoading
-                      ? "ENVIANDO COMANDO..."
-                      : "ABRIR SMARTLOCKER"}
+                    {comandoVisualEmProgresso
+                      ? comandoVisual === "OPEN"
+                        ? "ABRINDO..."
+                        : "TRANCANDO..."
+                      : comandoPrincipal === "OPEN"
+                        ? "ABRIR"
+                        : "TRANCAR"}
                   </Text>
                   <Text style={styles.realOpenButtonSubtext}>
-                    Autenticação biométrica obrigatória
+                    {!lockerOnline
+                      ? "Aguardando conexão com o ESP32"
+                      : comandoPrincipal === "OPEN"
+                        ? "Autenticação biométrica obrigatória"
+                        : "Fechamento seguro pelo aplicativo"}
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -1902,27 +2112,32 @@ function SmartLockerApp() {
                 >
                   <View style={styles.commandFeedbackHeader}>
                     <Text style={styles.commandFeedbackLabel}>
-                      COMANDO OPEN
+                      COMANDO {comandoAtual.command}
                     </Text>
                     <Text style={styles.commandFeedbackStatus}>
                       {comandoAtual.status.toUpperCase()}
                     </Text>
                   </View>
                   <Text style={styles.commandStatusText}>
-                    {obterFeedbackComando(comandoAtual.status)}
+                    {obterFeedbackComando(
+                      comandoAtual.command,
+                      comandoAtual.status
+                    )}
                   </Text>
                 </View>
               )}
 
-              <TouchableOpacity
-                style={styles.botaoPin}
-                onPress={() => setModalPin(true)}
-                disabled={commandLoading}
-              >
-                <Text style={styles.botaoPinTexto}>
-                  🔢 Abrir usando PIN
-                </Text>
-              </TouchableOpacity>
+              {realLocker?.is_locked !== false && (
+                <TouchableOpacity
+                  style={styles.botaoPin}
+                  onPress={() => setModalPin(true)}
+                  disabled={botaoComandoDesabilitado}
+                >
+                  <Text style={styles.botaoPinTexto}>
+                    🔢 Abrir usando PIN
+                  </Text>
+                </TouchableOpacity>
+              )}
 
               <View style={styles.card}>
                 <View style={styles.detailsHeader}>
@@ -2161,9 +2376,7 @@ function SmartLockerApp() {
                         </Text>
                         {evento.source && (
                           <Text style={styles.historyEventSource}>
-                            {evento.source === "device"
-                              ? "Dispositivo"
-                              : evento.source}
+                            {formatarOrigemEvento(evento.source)}
                           </Text>
                         )}
                       </View>
@@ -3073,6 +3286,20 @@ const styles = StyleSheet.create({
       web: { boxShadow: "0 9px 22px rgba(33, 199, 104, 0.23)" },
       default: {
         shadowColor: "#21C768",
+        shadowOffset: { width: 0, height: 9 },
+        shadowOpacity: 0.23,
+        shadowRadius: 16,
+        elevation: 6,
+      },
+    }),
+  },
+
+  realLockButton: {
+    backgroundColor: "#F2A93B",
+    ...Platform.select({
+      web: { boxShadow: "0 9px 22px rgba(242, 169, 59, 0.23)" },
+      default: {
+        shadowColor: "#F2A93B",
         shadowOffset: { width: 0, height: 9 },
         shadowOpacity: 0.23,
         shadowRadius: 16,
